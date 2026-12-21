@@ -175,7 +175,7 @@ export function museumPost(renderer,reflector){
     uniforms:Object.fromEntries(Object.entries(values).map(([name,value])=>[name,{value}]))
   })
   const ssr=material(trace,{pixel,up,proj:null,eyeY:0,bias:0,probe:1,useSSR:true,usePlane:true,
-    source:source.texture,depths:source.depthTexture,mirror:reflector.getRenderTarget().texture})
+    source:source.texture,depths:source.depthTexture,mirror:reflector?reflector.getRenderTarget().texture:null,useSSR:!!reflector,usePlane:!!reflector})
   const down=material(reduce,{inputMap:null,stepUV:new T.Vector2(),extract:false,ev:1})
   const finish=material(composite,{pixel,source:source.texture,reflections:reflection.texture,
     ...Object.fromEntries(pyramid.map((rt,i)=>['bloom'+i,rt.texture])),

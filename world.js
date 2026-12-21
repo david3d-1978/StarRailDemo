@@ -54,7 +54,8 @@ function dispose(group){
 }
 
 export async function loadWorld(scene,warn,report,renderer){
-  const config=await (await request('/api/scene')).json()
+  const q=new URLSearchParams(location.search).get('scene')
+  const config=await (await request('/api/scene'+(q?'?scene='+q:''))).json()
   if(!config)return null
   if(config.format==='srd/1'&&config.type==='scene'){
     const collision=new CollisionWorld()
@@ -101,7 +102,7 @@ export async function loadWorld(scene,warn,report,renderer){
       collision,
       update:srd.update,
       // museum-only dressing (atmosphere/SSR/reflector) gates on actual museum content
-      museum:(config.parts||[]).some(p=>/int_museum/.test(p.name||'')),
+      museum:(config.parts||[]).some(p=>/int_museum/.test(p.name||''))||!!config.layout&&new URLSearchParams(location.search).get('scene')==='museum',
       icon:config.icon,
       profiles:config.lighting?.profiles,
     }

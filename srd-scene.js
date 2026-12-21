@@ -449,14 +449,19 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
       // server-verified material binding: apply the matched material to every visible
       // submesh — fbx containers carry no slot names, so the client fallback chain
       // (slot table/stem guessing) is unreliable for props.
-      if(a.mat){
-        const m=await materialFor(a.mat)
-        if(m)t.root.traverse(o=>{
+      if(a.mats||a.mat){
+        // authentic per-slot bindings (mats array, ordered by submesh) take priority;
+        // single-material fill is the fallback for stem-matched assets
+        const slotMats=a.mats?await Promise.all(a.mats.map(n=>n?materialFor(n).catch(()=>null):null)):null
+        const fill=a.mat?await materialFor(a.mat):null
+        t.root.traverse(o=>{
           if(!o.isMesh)return
           const mats=[o.material].flat()
-          // fill every unresolved (invisible) slot with the bound material;
-          // slots already resolved by stem matching keep their treatment
-          o.material=mats.map(x=>x.visible===false?m:x)
+          o.material=mats.map((x,i)=>{
+            if(slotMats&&slotMats[i])return slotMats[i]
+            if(slotMats&&a.mats[i]==='')return x // unresolved authentic slot stays as-is
+            return x.visible===false?(fill||slotMats?.find(Boolean)||x):x
+          })
           if(o.material.length===1)o.material=o.material[0]
         })
       }

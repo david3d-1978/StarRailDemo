@@ -167,10 +167,12 @@ export function museumLighting(renderer,scene,sun,icon,profiles=[]){
     const mode=$('pipeline').value
     const original=mode==='classic'||preset===presets.neutral
     $('pipeline').disabled=preset===presets.neutral
-    reflector.visible=value>0&&(original||mode!=='ssr')
-    reflector.material.colorWrite=original
+    if(reflector){
+      reflector.visible=value>0&&(original||mode!=='ssr')
+      reflector.material.colorWrite=original
+      reflector.material.uniforms.reflectivity.value=value
+    }
     $('grading').disabled=original
-    reflector.material.uniforms.reflectivity.value=value
   }
   function apply(){
     if(!profile)previousAngle=$('light').value

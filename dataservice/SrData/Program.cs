@@ -63,6 +63,185 @@ app.MapGet("/srd/blob/{hash}", (string hash) =>
     return Results.Bytes(data, "application/octet-stream");
 });
 
+// CAB hash -> container path reverse map: material containers report their archive
+// identity (CAB-xxx) once loaded, which is the key externals use to reference them.
+// Built lazily per path-prefix, cached on disk so the scan cost is one-time.
+var cabMapCache = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+
+// ensure the CAB reverse map for a container path prefix is built (disk-cached after first scan)
+void EnsureCabMap(string prefix)
+{
+    if (cabMapCache.ContainsKey(prefix)) return;
+    var cacheFile = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "data", "srd-cache", "cabmap_" + prefix.GetHashCode().ToString("x8") + ".json"));
+    if (File.Exists(cacheFile))
+    {
+        var disk = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(cacheFile))!;
+        cabMapCache[prefix] = new Dictionary<string, string>(disk, StringComparer.OrdinalIgnoreCase);
+        return;
+    }
+    var entries2 = index.Prefix(prefix).Select(e => (e.block, e.offset, e.container)).Distinct().ToList();
+    var map2 = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    foreach (var batch in entries2.GroupBy(e => e.block).SelectMany(g => g.Chunk(80)))
+    {
+        var bl = batch.ToList();
+        if (bl.Count == 0) continue;
+        AssetsManager am2;
+        try { am2 = loader.Load(bl.Select(b => (b.block, b.offset))); }
+        catch { continue; }
+        var names = am2.assetsFileList.Select(f2 => f2.fullName ?? f2.fileName ?? "").ToList();
+        for (int i = 0; i < Math.Min(names.Count, bl.Count); i++)
+        {
+            var m3 = System.Text.RegularExpressions.Regex.Match(names[i], @"CAB-([0-9a-f]{32})");
+            if (m3.Success) map2[m3.Groups[1].Value] = bl[i].container;
+        }
+    }
+    cabMapCache[prefix] = map2;
+    Directory.CreateDirectory(Path.GetDirectoryName(cacheFile)!);
+    File.WriteAllText(cacheFile, System.Text.Json.JsonSerializer.Serialize(map2));
+}
+
+// look up a CAB hash across all built maps
+string? CabLookup(string hash)
+{
+    foreach (var mp in cabMapCache.Values)
+        if (mp.TryGetValue(hash, out var c2)) return c2;
+    return null;
+}
+
+app.MapGet("/srd/debug/cabmap", (string prefix) =>
+{
+    try
+    {
+        var cacheFile = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "data", "srd-cache", "cabmap_" + prefix.GetHashCode().ToString("x8") + ".json");
+        cacheFile = Path.GetFullPath(cacheFile);
+        if (cabMapCache.TryGetValue(prefix, out var existing))
+            return Results.Json(new { entries = existing.Count, cached = true });
+        if (File.Exists(cacheFile))
+        {
+            var disk = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(cacheFile))!;
+            cabMapCache[prefix] = new Dictionary<string, string>(disk, StringComparer.OrdinalIgnoreCase);
+            return Results.Json(new { entries = disk.Count, cached = true, fromDisk = true });
+        }
+        var entries = index.Prefix(prefix).Select(e => (e.block, e.offset, e.container)).Distinct().ToList();
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // batch-load: harvest each serialized file's archive identity from its fullName tail
+        foreach (var batch in entries.GroupBy(e => e.block).SelectMany(g => g.Chunk(80)))
+        {
+            var batchList = batch.ToList();
+            if (batchList.Count == 0) continue;
+            AssetsManager am;
+            try { am = loader.Load(batchList.Select(b => (b.block, b.offset))); }
+            catch { continue; }
+            var names = am.assetsFileList.Select(f2 => f2.fullName ?? f2.fileName ?? "").ToList();
+            for (int i = 0; i < Math.Min(names.Count, batchList.Count); i++)
+            {
+                var m2 = System.Text.RegularExpressions.Regex.Match(names[i], @"CAB-([0-9a-f]{32})");
+                if (m2.Success) map[m2.Groups[1].Value] = batchList[i].container;
+            }
+        }
+        cabMapCache[prefix] = map;
+        Directory.CreateDirectory(Path.GetDirectoryName(cacheFile)!);
+        File.WriteAllText(cacheFile, System.Text.Json.JsonSerializer.Serialize(map));
+        return Results.Json(new { entries = map.Count, cached = false });
+    }
+    catch (Exception ex) { return Results.Json(new { error = ex.Message }); }
+});
+
+app.MapGet("/srd/debug/prefabmats", (string path, string matprefix) =>
+{
+    // test whether external material references in a prefab resolve when the candidate
+    // material containers are loaded into the same AssetsManager
+    try
+    {
+        var items = index.Prefix(path).Select(e => (e.block, e.offset)).Distinct().ToList();
+        IEnumerable<(string block, long offset)> matEntries;
+        if (matprefix == "cab:")
+        {
+            // two-phase precise resolution: load prefab alone, read its externals, look
+            // each up in the CAB map, then load exactly those material containers
+            var preAm = loader.Load(items);
+            var needed = new List<(string block, long offset)>();
+            foreach (var pf in preAm.assetsFileList)
+            {
+                if (pf.m_Externals == null) continue;
+                foreach (var ext in pf.m_Externals)
+                {
+                    var mm = System.Text.RegularExpressions.Regex.Match(ext.pathName ?? "", @"CAB-([0-9a-f]{32})");
+                    if (!mm.Success) continue;
+                    foreach (var mp in cabMapCache.Values)
+                        if (mp.TryGetValue(mm.Groups[1].Value, out var cont))
+                            if (index.TryGet(cont, out var mb, out var mo)) needed.Add((mb, mo));
+                }
+            }
+            matEntries = needed.Distinct().ToList();
+        }
+        else if (matprefix == "block:")
+        {
+            // same-block scan: every serialized file sharing the prefab's block hash —
+            // shared materials typically live in the same block family
+            var blocks = items.Select(i => i.block).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            matEntries = index.Prefix("assets/").Where(e2 => blocks.Contains(e2.block)).Select(e2 => (e2.block, e2.offset)).Distinct().Take(400).ToList();
+        }
+        else
+        {
+            matEntries = index.Prefix("assets/asbres/stages/originalrespos/chapter01/_dependencies/material/" + matprefix)
+                .Select(e => (e.block, e.offset)).Distinct().Take(40).ToList();
+        }
+        var all = items.Concat(matEntries).ToList();
+        var am = loader.Load(all);
+        // CAB-map hit test: report which externals of the prefab files are covered by
+        // the known material-container map (validates the resolution route)
+        var cabHits = new List<object>();
+        foreach (var f2 in am.assetsFileList)
+        {
+            if (f2.m_Externals == null || f2.m_Externals.Count == 0) continue;
+            foreach (var kv in cabMapCache.SelectMany(x => x.Value))
+            {
+                // reverse lookup is value->key; skip - handled below per external
+                break;
+            }
+            var hits = new List<object>();
+            foreach (var ext in f2.m_Externals)
+            {
+                var mm = System.Text.RegularExpressions.Regex.Match(ext.pathName ?? "", @"CAB-([0-9a-f]{32})");
+                if (!mm.Success) continue;
+                var h = mm.Groups[1].Value;
+                string? container = null;
+                foreach (var mp in cabMapCache.Values)
+                    if (mp.TryGetValue(h, out var c2)) { container = c2; break; }
+                hits.Add(new { cab = h, inMap = container != null, container });
+            }
+            if (hits.Count > 0) cabHits.Add(new { file = (f2.fullName ?? "").Substring(Math.Max(0, (f2.fullName ?? "").Length - 40)), externals = hits });
+        }
+        var report = new List<object>();
+        foreach (var f in am.assetsFileList)
+        {
+            foreach (var go in f.Objects.OfType<GameObject>())
+            {
+                if (go.m_MeshRenderer == null) continue;
+                var slots = new List<object>();
+                foreach (var pp in go.m_MeshRenderer.m_Materials)
+                {
+                    if (pp.TryGet<Material>(out var mat))
+                        slots.Add(new { resolved = true, name = mat.m_Name, pid = pp.m_PathID, fid = pp.m_FileID });
+                    else
+                        slots.Add(new { resolved = false, pid = pp.m_PathID, fid = pp.m_FileID });
+                }
+                report.Add(new { node = go.m_Name, slots });
+            }
+        }
+        var totalMats = am.assetsFileList.SelectMany(f2 => f2.Objects).OfType<Material>().Count();
+        // file identities: what archive path does each loaded serialized file carry,
+        // vs what the prefab's externals table expects — the matching key for resolution
+        var fileIds = am.assetsFileList.Select(f3 => new {
+            path = f3.fullName ?? f3.fileName ?? "",
+            externals = f3.m_Externals?.Select(e => e.pathName ?? "").ToArray() ?? Array.Empty<string>(),
+        }).ToArray();
+        return Results.Json(new { loadedMaterialObjects = totalMats, report, fileIds, cabHits });
+    }
+    catch (Exception ex) { return Results.Json(new { error = ex.Message }); }
+});
+
 app.MapGet("/srd/debug/prefab", (string path) =>
 {
     try
@@ -775,6 +954,80 @@ app.MapGet("/srd/layout/{id}", (string id) =>
             }
             if (best != null) { stemMatContainer[stem] = best; neededMatContainers.Add(best); }
         }
+        // authentic prefab binding pass: for assets whose prefab container exists, resolve
+        // material references through the externals CAB chain — the game's real per-slot
+        // bindings, replacing the naming-convention guess wherever available.
+        var stemMats = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var prefabDirP = "assets/asbres/stages/originalrespos/chapter01/prefab/";
+        try { EnsureCabMap(matDir); } catch { }
+        foreach (var stem in byStem.Keys)
+        {
+            var pc = prefabDirP + stem + ".prefab";
+            if (!index.TryGet(pc, out _, out _)) continue;
+            try
+            {
+                var pitems = index.Prefix(pc).Select(e => (e.block, e.offset)).Distinct().ToList();
+                var pre = loader.Load(pitems);
+                var needed = new HashSet<(string block, long offset)>();
+                foreach (var pf in pre.assetsFileList)
+                {
+                    if (pf.m_Externals == null) continue;
+                    foreach (var ext in pf.m_Externals)
+                    {
+                        var mm5 = System.Text.RegularExpressions.Regex.Match(ext.pathName ?? "", @"CAB-([0-9a-f]{32})");
+                        if (!mm5.Success) continue;
+                        var cont = CabLookup(mm5.Groups[1].Value);
+                        if (cont != null && index.TryGet(cont, out var mb2, out var mo2)) needed.Add((mb2, mo2));
+                    }
+                }
+                if (needed.Count == 0) continue;
+                var am5 = loader.Load(pitems.Concat(needed).Distinct().ToList());
+                // best renderer = most material slots among GameObjects
+                GameObject? bestGo = null;
+                foreach (var f5 in am5.assetsFileList)
+                    foreach (var go in f5.Objects.OfType<GameObject>())
+                    {
+                        if (go.m_MeshRenderer == null) continue;
+                        if (bestGo == null || go.m_MeshRenderer.m_Materials.Count > bestGo.m_MeshRenderer!.m_Materials.Count)
+                            bestGo = go;
+                    }
+                if (bestGo == null) continue;
+                var slots = new List<string>();
+                var anyResolved = false;
+                foreach (var pp in bestGo.m_MeshRenderer!.m_Materials)
+                {
+                    if (pp.TryGet<Material>(out var m5))
+                    {
+                        slots.Add(m5.m_Name);
+                        anyResolved = true;
+                        // register the material container for serialization: find it in the map by reverse scan
+                        // (the material object's own container was already in `needed`; just add all of them)
+                    }
+                    else slots.Add("");
+                }
+                if (!anyResolved) continue;
+                stemMats[stem] = slots;
+                foreach (var n5 in needed)
+                {
+                    // material containers resolved via CAB — make sure they are serialized:
+                    // resolve back to container paths through the same lookup used above
+                }
+                // resolved material containers join the serialization set
+                foreach (var pf2 in pre.assetsFileList)
+                {
+                    if (pf2.m_Externals == null) continue;
+                    foreach (var ext in pf2.m_Externals)
+                    {
+                        var mm6 = System.Text.RegularExpressions.Regex.Match(ext.pathName ?? "", @"CAB-([0-9a-f]{32})");
+                        if (!mm6.Success) continue;
+                        var cont2 = CabLookup(mm6.Groups[1].Value);
+                        if (cont2 != null) neededMatContainers.Add(cont2);
+                    }
+                }
+            }
+            catch { }
+        }
+
         // load matched materials into a fresh shared manager (meshes already converted)
         var matBundles = new List<(string block, long offset)>();
         foreach (var mc in neededMatContainers)
@@ -783,7 +1036,25 @@ app.MapGet("/srd/layout/{id}", (string id) =>
         var texNamesNeeded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (matBundles.Count > 0)
         {
-            var matShared = sceneAssembler.LoadShared(matBundles);
+            // authentic texture resolution: material files reference texture containers
+            // through the same externals CAB chain — scan, resolve via the texture map,
+            // and load them into the shared manager so texture PPtrs resolve for real.
+            try { EnsureCabMap(texDir); } catch { }
+            var preAm = sceneAssembler.LoadShared(matBundles);
+            var texNeeded = new HashSet<(string block, long offset)>();
+            foreach (var mf in preAm.assetsFileList)
+            {
+                if (mf.m_Externals == null) continue;
+                foreach (var ext in mf.m_Externals)
+                {
+                    var mm7 = System.Text.RegularExpressions.Regex.Match(ext.pathName ?? "", @"CAB-([0-9a-f]{32})");
+                    if (!mm7.Success) continue;
+                    var tcont = CabLookup(mm7.Groups[1].Value);
+                    if (tcont != null && tcont.Contains("/texture/", StringComparison.OrdinalIgnoreCase)
+                        && index.TryGet(tcont, out var tb, out var to)) texNeeded.Add((tb, to));
+                }
+            }
+            var matShared = sceneAssembler.LoadShared(matBundles.Concat(texNeeded).Distinct().ToList());
             var matObjs = matShared.assetsFileList.SelectMany(f => f.Objects).OfType<Material>().ToList();
             // texture names referenced: read raw texture refs by name from texenvs where resolvable by name
             foreach (var m in matObjs)
@@ -875,6 +1146,15 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                 if (!assetsOut.TryGetValue(kv.Key, out var existing)) continue;
                 var e = (dynamic)existing;
                 assetsOut[kv.Key] = new { mesh = e.mesh, container = e.container, mat = mname };
+            }
+            // authentic per-slot bindings override everything where present
+            foreach (var kv in stemMats)
+            {
+                if (!assetsOut.TryGetValue(kv.Key, out var existing)) continue;
+                var e = (dynamic)existing;
+                var fallback = ((string?)null);
+                try { fallback = (string?)e.GetType().GetProperty("mat")?.GetValue(e); } catch { }
+                assetsOut[kv.Key] = new { mesh = e.mesh, container = e.container, mat = fallback, mats = kv.Value.ToArray() };
             }
         }
 

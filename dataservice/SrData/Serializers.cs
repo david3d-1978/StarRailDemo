@@ -213,8 +213,13 @@ public static class Serializers
                     ["values"] = w.AddBuffer(vb),
                 });
             }
+            // retargeting fix: position tracks inside the main skeleton carry the donor
+            // (body-type) rig's bone proportions, compressing the character while running.
+            // Rotations are proportion-agnostic, so drop translations for every bone under
+            // Root_M — the root keeps its own (root motion + vertical bobbing).
+            var skipPos = t.Path.Contains("/Main/Root_M/");
             var times = new List<float>(); var vals = new List<float>();
-            foreach (var k in t.Translations) { times.Add(k.time); vals.Add(k.value.X); vals.Add(k.value.Y); vals.Add(k.value.Z); }
+            if (!skipPos) foreach (var k in t.Translations) { times.Add(k.time); vals.Add(k.value.X); vals.Add(k.value.Y); vals.Add(k.value.Z); }
             Add("pos", times, vals);
             times = new List<float>(); vals = new List<float>();
             foreach (var k in t.Rotations) { times.Add(k.time); vals.Add(k.value.X); vals.Add(k.value.Y); vals.Add(k.value.Z); vals.Add(k.value.W); }
