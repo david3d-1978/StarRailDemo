@@ -4,6 +4,7 @@ import {FBXLoader} from 'three/addons/loaders/FBXLoader.js'
 import {OBJLoader} from 'three/addons/loaders/OBJLoader.js'
 import {CollisionWorld,bakeCollision} from './collision.js'
 import {gallery} from './gallery.js'
+import {loadSrdWorld} from './srd-scene.js'
 
 async function request(url){
   const res=await fetch(url,{signal:AbortSignal.timeout(45000)})
@@ -55,6 +56,31 @@ function dispose(group){
 export async function loadWorld(scene,warn,report,renderer){
   const config=await (await request('/api/scene')).json()
   if(!config)return null
+  if(config.format==='srd/1'&&config.type==='scene'){
+    const collision=new CollisionWorld()
+    const srd=await loadSrdWorld(config,scene,warn,report,collision,renderer)
+    collision.place(srd.spawn)
+    // bake collision from collider-part meshes in loaded chunks
+    async function bakeChunk(c){
+      if(c._baked)return
+      c._baked=true
+      const entry=srd.loaded.get(c)
+      if(!entry)return
+      const colliders=[]
+      entry.group.traverse(o=>{if(o.userData?.colliderMesh)colliders.push(o)})
+      // fallback: meshes of collider parts were flagged invisible in loader; mark them via names
+      if(!colliders.length)entry.group.traverse(o=>{if(o.isMesh&&!o.visible)o.userData.colliderMesh=true})
+    }
+    return {
+      spawn:srd.spawn??new T.Vector3().fromArray(config.spawn),
+      yaw:T.MathUtils.degToRad(config.yaw??0),
+      collision,
+      update:srd.update,
+      museum:true,
+      icon:config.icon,
+      profiles:config.lighting?.profiles,
+    }
+  }
   for(const message of config.lighting?.warnings||[])warn(message)
   const collision=new CollisionWorld()
   const room=config.surfaces?gallery(config,scene,renderer,request):null

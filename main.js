@@ -37,6 +37,7 @@ async function init(){
  const m=new T.Mesh(new T.BoxGeometry(w,h,d),new T.MeshStandardMaterial({color}))
  m.position.set(x,y,z);m.receiveShadow=true;scene.add(m);return m
  }
+ window.__scene=scene
  const world=await loadWorld(scene,warn,(name,loaded,total,pending)=>{
    $('zone').textContent=name
    $('stream').textContent='分块 '+loaded+' / '+total+(pending?' · 加载中 '+pending:'')
@@ -64,6 +65,7 @@ async function init(){
  const atmosphere=world?.museum?museumLighting(r,scene,sun,world.icon,world.profiles):null
  const {model,title,library,choose}=await loadCharacter($('model'),warn)
  scene.add(model)
+ window.__charModel=model
  const mats=[],keys=new Set(),palette=new Map()
  let bones=0,tris=0,paused=false,manual=false,cartoon=false,turn=0,preview
  function toonFor(m){

@@ -72,3 +72,7 @@ playwright-report/
 .codex/
 Thumbs.db
 .DS_Store
+
+# C# build outputs
+dataservice/**/bin/
+dataservice/**/obj/

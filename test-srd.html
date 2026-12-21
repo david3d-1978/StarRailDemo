@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>body{margin:0}</style>
+<script type="importmap">{"imports":{"three":"./three/build/three.module.js","three/addons/":"./three/examples/jsm/"}}</script>
+</head><body>
+<script type="module">
+import * as T from 'three'
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js'
+import {buildModel,buildTexture,buildClip} from './srd.js'
+window.__err=[]
+addEventListener('error',e=>window.__err.push(e.message))
+const r=new T.WebGLRenderer({antialias:true})
+r.setSize(innerWidth,innerHeight)
+document.body.append(r.domElement)
+const scene=new T.Scene()
+scene.background=new T.Color(0x304050)
+const cam=new T.PerspectiveCamera(40,innerWidth/innerHeight,.01,100)
+cam.position.set(0,1.45,0.9)
+scene.add(new T.HemisphereLight(0xffffff,0x445566,2.2))
+const sun=new T.DirectionalLight(0xffffff,2);sun.position.set(2,4,3);scene.add(sun)
+scene.add(new T.GridHelper(4,8))
+const manifest=await (await fetch('/srd/character/mar_7th_00')).json()
+const buf=await (await fetch(manifest.model.url)).arrayBuffer()
+const {root,meshes,nodes}=buildModel(buf)
+scene.add(root)
+window.__modelRoot=root
+// apply simple textured materials
+const texCache=new Map()
+async function tex(ref,srgb){
+  if(!ref?.url)return null
+  if(!texCache.has(ref.url))texCache.set(ref.url,buildTexture(await (await fetch(ref.url)).arrayBuffer(),{srgb}))
+  return texCache.get(ref.url)
+}
+for(const mesh of meshes){
+  const names=mesh.userData.materialNames
+  const mats=[mesh.material].flat()
+  for(let i=0;i<mats.length;i++){
+    const def=manifest.materials[names[i]]
+    if(!def)continue
+    mats[i].visible=true
+    const t=await tex(def.map,true)
+    if(t){mats[i].map=t;mats[i].color.set(0xffffff);mats[i].needsUpdate=true}
+  }
+}
+// rest-pose skinning check in model space
+root.updateMatrixWorld(true)
+const report=[]
+for(const mesh of meshes){
+  if(!mesh.isSkinnedMesh)continue
+  mesh.skeleton.update()
+  const arr=mesh.skeleton.boneMatrices
+  let maxDev=0,meanTrans=0
+  for(let i=0;i<mesh.skeleton.bones.length;i++){
+    // boneMatrix = boneWorld * boneInv; at bind pose should be identity — measure deviation
+    const d=[]
+    for(let k=0;k<16;k++){
+      const expect=(k%5===0)?1:0
+      d.push(Math.abs(arr[i*16+k]-expect))
+    }
+    maxDev=Math.max(maxDev,...d)
+    meanTrans=Math.max(meanTrans,Math.hypot(arr[i*16+12],arr[i*16+13],arr[i*16+14]))
+  }
+  report.push(mesh.name+' maxDev '+maxDev.toFixed(3)+' maxTrans '+meanTrans.toFixed(3))
+}
+window.__report=report
+// orbit + render loop
+const ctl=new OrbitControls(cam,r.domElement);ctl.target.set(0,1.35,0)
+window.__skinOff=new URLSearchParams(location.search).has('skinoff')
+if(window.__skinOff)for(const mesh of meshes){
+  if(!mesh.isSkinnedMesh)continue
+  mesh.skeleton.boneInverses=mesh.skeleton.bones.map(b=>b.matrixWorld.clone().invert())
+}
+const IDENT=new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1])
+function loop(){
+  requestAnimationFrame(loop);ctl.update()
+  r.render(scene,cam)
+}
+loop()
+window.__ready=true
+</script></body></html>

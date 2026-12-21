@@ -13,8 +13,13 @@ pages.add('collision.js')
 pages.add('gallery.js')
 pages.add('atmosphere.js')
 pages.add('post.js')
+pages.add('srd.js')
+pages.add('srd-loader.js')
+pages.add('srd-scene.js')
+pages.add('test-srd.html')
 let catalog,world
-export const server=createServer(async(req,res)=>{
+export let animCache=new Map()
+const server=createServer(async(req,res)=>{
   const host=req.headers.host
   if(!['127.0.0.1','localhost'].some(h=>host===h+':'+req.socket.localPort) ||
     (req.headers.origin && req.headers.origin!=='http://'+host) ||
@@ -26,11 +31,28 @@ export const server=createServer(async(req,res)=>{
   res.setHeader('Cross-Origin-Resource-Policy','same-origin')
   res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob:")
   const type=ext=>res.setHeader('Content-Type',mime[ext]||'application/octet-stream')
+  const sceneConfiguration=async()=>{
+    try{return JSON.parse((await readFile(process.env.SCENE_CONFIG||'scene.local.json','utf8')).replace(/^﻿/,''))}
+    catch(e){if(e.code==='ENOENT')return null;throw e}
+  }
   try{
     if(path==='api/scene'){
       type('.json')
-      world=await sceneIndex()
-      return res.end(JSON.stringify(world?.manifest??null))
+      const config=await sceneConfiguration()
+      if(config?.source==='service'){
+        const upstream=await fetch('http://127.0.0.1:5290/srd/scene/'+(config.sceneId||'museum'),{signal:AbortSignal.timeout(300000)}).catch(()=>null)
+        if(!upstream)return res.writeHead(502).end('数据服务未启动')
+        const manifest=await upstream.json()
+        if(manifest && config.environmentRoot){
+          const {environmentProfiles}=await import('./env-profile.mjs')
+          manifest.lighting=await environmentProfiles(config.environmentRoot).catch(()=>null)
+          manifest.icon=config.icon
+          manifest.yaw=config.yaw??0
+        }
+        return res.end(JSON.stringify(manifest))
+      }
+      catalog=config?await indexDirectory(config):null
+      return res.end(JSON.stringify(catalog?.manifest??null))
     }
     if(path.startsWith('map/')){
       const item=world?.files.get(path.slice(4))
@@ -43,9 +65,44 @@ export const server=createServer(async(req,res)=>{
       type('.js')
       return res.end(await readFile('node_modules/three-mesh-bvh/build/index.module.js'))
     }
+    if(path.startsWith('anim/')){
+      // exported .anim YAML clips (animation is static art data, reused in service mode)
+      const {resolve:nresolve}=await import('node:path')
+      const base=nresolve('data')
+      const file=nresolve(base,decodeURIComponent(path.slice(5)))
+      if(!file.startsWith(base)||!file.endsWith('.anim'))return res.writeHead(403).end()
+      try{
+        type('.json')
+        animCache??=new Map()
+        let out=animCache.get(file)
+        if(!out){out=JSON.stringify(await animationData(file));animCache.set(file,out)}
+        return res.end(out)
+      }catch(e){return res.writeHead(404).end()}
+    }
+    if(path.startsWith('art/')){
+      // exhibit paintings + projector photos served from the museum export (static art assets)
+      const {resolve:nresolve}=await import('node:path')
+      const base=nresolve('data/scene')
+      const file=nresolve(base,path.slice(4))
+      if(!file.startsWith(base))return res.writeHead(403).end()
+      try{
+        type('.png')
+        return await pipeline(createReadStream(file),res)
+      }catch(e){return res.writeHead(404).end()}
+    }
     if(path==='api/character'){
       type('.json')
       const config=await configuration()
+      if(config?.source==='service'){
+        const upstream=await fetch('http://127.0.0.1:5290/srd/character/'+(config.characterId||'mar_7th_00'),{signal:AbortSignal.timeout(180000)}).catch(()=>null)
+        if(!upstream)return res.writeHead(502).end('数据服务未启动 (127.0.0.1:5290)')
+        const manifest=await upstream.json()
+        // animation clips reuse the exported YAML pipeline (static art assets):
+        // animRoot points into data/ so /anim/<root>/<clip>.anim resolves
+        if(manifest&&!manifest.animRoot)manifest.animRoot=config.animRoot||'avatar_00/animation'
+        if(manifest&&config.displayName)manifest.displayName=config.displayName
+        return res.end(JSON.stringify(manifest))
+      }
       catalog=config?await indexDirectory(config):null
       return res.end(JSON.stringify(catalog?.manifest??null))
     }
@@ -59,6 +116,13 @@ export const server=createServer(async(req,res)=>{
       }
       type(file.ext)
       return await pipeline(createReadStream(source),res)
+    }
+    if(path.startsWith('srd/')){
+      const upstream=await fetch('http://127.0.0.1:5290/'+path,{signal:AbortSignal.timeout(180000)}).catch(()=>null)
+      if(!upstream){res.writeHead(502,{'Content-Type':'text/plain; charset=utf-8'});return res.end('数据服务未启动 (127.0.0.1:5290)')}
+      const {Readable}=await import('node:stream')
+      res.writeHead(upstream.status,{'Content-Type':upstream.headers.get('content-type')||'application/octet-stream'})
+      return await pipeline(Readable.fromWeb(upstream.body),res)
     }
     const lib=/^three\/(build|examples\/jsm)\/[\w/-]+(?:\.\w+)*\.js$/.test(path)
     if(!pages.has(path)&&!lib)return res.writeHead(404).end()

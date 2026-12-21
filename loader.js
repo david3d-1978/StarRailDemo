@@ -3,6 +3,7 @@ import {FBXLoader} from 'three/addons/loaders/FBXLoader.js'
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
 import {unityClip} from './animation.js'
 import {poseCompletion} from './pose.js'
+import {loadSrdCharacter} from './srd-loader.js'
 
 async function get(url,label=url){
   const res=await fetch(url,{signal:AbortSignal.timeout(45000)})
@@ -195,6 +196,10 @@ function clipLibrary(scene,animations,config,warn){
 
 export async function loadCharacter(select,warn){
   const config=await (await get('/api/character')).json()
+  if(config?.format==='srd/1'){
+    select.hidden=true
+    return loadSrdCharacter(config,warn)
+  }
   if(!config){
     const c=await (await get('character.json')).json()
     if(c.schemaVersion!==1||!c.id||!c.revision||!/^\.\/[\w-]+\.glb$/.test(c.model?.uri))throw Error('character.json 清单无效')
