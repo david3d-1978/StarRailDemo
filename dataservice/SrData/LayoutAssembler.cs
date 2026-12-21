@@ -25,6 +25,7 @@ public sealed class LayoutAssembler
         public float px, py, pz, rotX, rotY, rotZ, sx = 1, sy = 1, sz = 1;
         public string layer = "";
         public string block = "";
+        public float[] bounds;
     }
 
     // Parse one block json file into placements (missing numeric fields default to identity).
@@ -38,10 +39,18 @@ public sealed class LayoutAssembler
             if (!item.TryGetProperty("AssetPath", out var ap)) continue;
             if (item.TryGetProperty("Active", out var act) && act.GetInt32() == 0) continue;
             float F(string key, float def = 0) => item.TryGetProperty(key, out var v) ? (float)v.GetDouble() : def;
+            float[] bounds = null;
+            if (item.TryGetProperty("Bound", out var bound) && bound.ValueKind == JsonValueKind.Object &&
+                bound.TryGetProperty("Center", out var center) && bound.TryGetProperty("Size", out var size))
+            {
+                float Axis(JsonElement v, string key) => v.TryGetProperty(key, out var n) ? n.GetSingle() : 0;
+                bounds = new[] { Axis(center,"X"), Axis(center,"Y"), Axis(center,"Z"),
+                    Axis(size,"X"), Axis(size,"Y"), Axis(size,"Z") };
+            }
             var assetPath = ap.GetString()!;
             result.Add(new Placement
             {
-                assetPath = assetPath,
+                assetPath = assetPath, bounds = bounds,
                 stem = Path.GetFileNameWithoutExtension(assetPath).ToLowerInvariant(),
                 px = F("PosX"), py = F("PosY"), pz = F("PosZ"),
                 rotX = F("RotX"), rotY = F("RotY"), rotZ = F("RotZ"),

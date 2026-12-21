@@ -251,6 +251,43 @@ export function createSrdSceneLoader(config,warn,scene){
     })
   }
 
+  // The first TriVision texture is the powered-off panel. The other two
+  // are authored artwork. Approximate a slatted changeover between them.
+  function arenaScreen(name,def){
+    return unique('@trivision:'+name,async()=>{
+      const [map,next]=await Promise.all([tex(def.secondtex,true),tex(def.thirdtex,true)])
+      if(!map)return materialFor(name)
+      const m=new T.MeshBasicMaterial({map,side:T.DoubleSide,toneMapped:false})
+      m.name=name
+      const f=def.floats||{}
+      m.color.setScalar(f._EmissionScale??1)
+      if(!next||f._UseThirdTex===0)return m
+      const phase={value:0}
+      const start=performance.now()
+      m.onBeforeRender=()=>{phase.value=(performance.now()-start)/6000+(f._Progress??0)}
+      m.customProgramCacheKey=()=>'arena-trivision'
+      m.onBeforeCompile=shader=>{
+        Object.assign(shader.uniforms,{
+          nextPanel:{value:next},panelTime:phase,panelCount:{value:f._Num??20},
+          panelWidth:{value:f._ProgressWidth??.3},panelHorizontal:{value:f._IsHorizontal??0}
+        })
+        shader.fragmentShader=`
+          uniform sampler2D nextPanel;
+          uniform float panelTime,panelCount,panelWidth,panelHorizontal;
+        `+shader.fragmentShader.replace('#include <map_fragment>',`
+          #include <map_fragment>
+          float axis=mix(vMapUv.x,vMapUv.y,panelHorizontal);
+          float strip=floor(axis*panelCount)/max(1.,panelCount);
+          float turn=smoothstep(.72,1.,fract(panelTime))*(1.+panelWidth);
+          float weight=smoothstep(strip,strip+max(.01,panelWidth),turn);
+          if(mod(panelTime,2.)>=1.)weight=1.-weight;
+          diffuseColor.rgb=mix(diffuseColor.rgb,texture2D(nextPanel,vMapUv).rgb*diffuse,weight);
+        `)
+      }
+      return m
+    })
+  }
+
   async function loadPart(part){
     const buf=await (await get(part.mesh)).arrayBuffer()
     const {root,meshes}=buildModel(buf)
@@ -267,6 +304,11 @@ export function createSrdSceneLoader(config,warn,scene){
         const bound=part.mats?.[i]||mesh.userData.materialNames[i]
         if(arena){
           const monitor=base.endsWith('trivisionbillboard')
+          const embedded=part.source&&mesh.userData.materialNames[i]
+          const panel=part.childSlots?.[mesh.name]?.[i]||embedded
+          const def=config.materials[panel]
+          if(def?.secondtex&&/TrivisionBillboard/i.test(panel))return arenaScreen(panel,def)
+          if(def)return materialFor(panel)
           if(monitor||(base.endsWith('billboard_01b')&&i===1)){
             // SRD includes the static screen-off texture, but no video feed.
             // Use both halves of the arena's actual red/blue fight poster atlas.

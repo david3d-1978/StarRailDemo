@@ -849,7 +849,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
 {
     var sw = System.Diagnostics.Stopwatch.StartNew();
     var arena = id == "m305";
-    var cacheFile = Path.Combine(cacheDir, "manifest_layout_" + id + (arena ? "_v4" : "") + ".json");
+    var cacheFile = Path.Combine(cacheDir, "manifest_layout_" + id + (arena ? "_v5" : "") + ".json");
     if (File.Exists(cacheFile))
         return Results.Text(File.ReadAllText(cacheFile), "application/json");
     try
@@ -911,6 +911,32 @@ app.MapGet("/srd/layout/{id}", (string id) =>
             assetsOut[stem] = new { mesh = url, container };
         }
 
+        var neededMatContainers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var bindingEvidence = new Dictionary<string, object>();
+        var unresolvedReasons = new Dictionary<string, string>();
+        var matDir = "assets/asbres/stages/originalrespos/chapter01/_dependencies/material/";
+        if (arena && unresolved.Count > 0)
+        {
+            var fullMap = cfg["FullMapPath"] ?? Path.Combine(Path.GetDirectoryName(indexPath)!, "sr_full.map");
+            var resolver = new PrefabResolver(index, loader, CabLookup, fullMap);
+            foreach (var stem in unresolved.ToArray())
+            {
+                try
+                {
+                    EnsureCabMap(matDir);
+                    EnsureCabMap("assets/asbres/stages/originalrespos/chapter01/_dependencies/model/");
+                    var result = resolver.Resolve(stem, placements.Where(p => p.stem == stem).ToArray());
+                    var url = "/srd/blob/" + StoreBlob(result.bytes);
+                    assetsOut[stem] = new { mesh = url, result.container, result.source };
+                    bindingEvidence[stem] = result.evidence;
+                    neededMatContainers.UnionWith(result.materials);
+                    preload.Add(url);
+                    unresolved.Remove(stem);
+                }
+                catch (Exception ex) { unresolvedReasons[stem] = ex.Message; }
+            }
+        }
+
         // The two elevator placements are landings. Keep the moving lift
         // separate so it isn't counted as another static layout instance.
         object? lift = null;
@@ -952,7 +978,6 @@ app.MapGet("/srd/layout/{id}", (string id) =>
 
         // material assembly: stem-match material containers per unique asset, then
         // load their texture containers so serialization embeds real texture blobs.
-        var matDir = "assets/asbres/stages/originalrespos/chapter01/_dependencies/material/";
         var texDir = "assets/asbres/stages/originalrespos/chapter01/_dependencies/texture/";
         var allMats = index.Prefix(matDir).Select(e => e.container).ToList();
         string CoreOf(string stem)
@@ -963,7 +988,6 @@ app.MapGet("/srd/layout/{id}", (string id) =>
         }
         // longest-prefix matching: material core must prefix-match the asset core (m_ optional)
         var stemMatContainer = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var neededMatContainers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // variant-tolerant matching: exact longest-prefix first, then progressively
         // degrade the asset core — strip trailing variant tokens (_02/_b/_old) and
         // tolerate family-token mismatch (mr/arch/bd/prop naming drifts between model
@@ -1041,7 +1065,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
         // material references through the externals CAB chain — the game's real per-slot
         // bindings, replacing the naming-convention guess wherever available.
         var stemMats = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        var bindingEvidence = new Dictionary<string, object>();
+        var childSlots = new Dictionary<string, Dictionary<string, string[]>>();
         var prefabDirP = "assets/asbres/stages/originalrespos/chapter01/prefab/";
         try { EnsureCabMap(matDir); } catch { }
         foreach (var stem in byStem.Keys)
@@ -1066,7 +1090,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                         var mm5 = System.Text.RegularExpressions.Regex.Match(ext.pathName ?? "", @"CAB-([0-9a-f]{32})");
                         if (!mm5.Success) continue;
                         var cont = CabLookup(mm5.Groups[1].Value);
-                        if (cont != null && index.TryGet(cont, out var mb2, out var mo2)) needed.Add((mb2, mo2));
+                        if (cont != null && cont.EndsWith(".mat") && index.TryGet(cont, out var mb2, out var mo2)) needed.Add((mb2, mo2));
                     }
                 }
                 if (needed.Count == 0) continue;
@@ -1112,6 +1136,18 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                     bindingEvidence[stem] = new { prefab = pc, node = bestGo.m_Name,
                         meshPathId = bestGo.m_MeshFilter.m_Mesh.m_PathID.ToString(), slots };
                 }
+                // The original combined cinema FBX also contains a back panel.
+                // Its renderer does not share the frame's four materials.
+                if (arena && stem == "chap01_bdc_cinema_monitor_01_lod0")
+                {
+                    foreach (var child in bestGo.assetsFile.Objects.OfType<GameObject>())
+                    {
+                        if (child.m_MeshRenderer == null || !child.m_Name.EndsWith("_TrivisionBillboard")) continue;
+                        var refs = child.m_MeshRenderer.m_Materials;
+                        if (refs.Count == 1 && refs[0].TryGet<Material>(out var screen))
+                            childSlots[stem] = new() { [child.m_Name] = new[] { screen.m_Name } };
+                    }
+                }
                 stemMats[stem] = slots;
                 foreach (var n5 in needed)
                 {
@@ -1127,7 +1163,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                         var mm6 = System.Text.RegularExpressions.Regex.Match(ext.pathName ?? "", @"CAB-([0-9a-f]{32})");
                         if (!mm6.Success) continue;
                         var cont2 = CabLookup(mm6.Groups[1].Value);
-                        if (cont2 != null) neededMatContainers.Add(cont2);
+                        if (cont2 != null && cont2.EndsWith(".mat")) neededMatContainers.Add(cont2);
                     }
                 }
             }
@@ -1278,7 +1314,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                 var e = (dynamic)existing;
                 var fallback = ((string?)null);
                 try { fallback = (string?)e.GetType().GetProperty("mat")?.GetValue(e); } catch { }
-                assetsOut[kv.Key] = new { mesh = e.mesh, container = e.container, mat = fallback, mats = kv.Value.ToArray() };
+                assetsOut[kv.Key] = new { mesh = e.mesh, container = e.container, mat = fallback, mats = kv.Value.ToArray(), childSlots = childSlots.GetValueOrDefault(kv.Key) };
             }
         }
 
@@ -1296,7 +1332,8 @@ app.MapGet("/srd/layout/{id}", (string id) =>
             stats = new
             {
                 placements = placements.Count,
-                uniqueAssets = byStem.Count,
+                uniqueAssets = assetsOut.Count,
+                unresolvedReasons,
                 unresolved = unresolved.Count,
                 convertErrors = convErrors.Count,
                 skipped,

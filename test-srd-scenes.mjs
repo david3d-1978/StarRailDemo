@@ -21,13 +21,14 @@ try{
     assert(raw.instances.length>0)
     await page.goto(base+'/?scene='+id)
     await page.locator('#stats[data-ready=true]').waitFor()
-    const info=await page.evaluate(async()=>{
+    const prefabKeys=Object.keys(raw.assets).filter(k=>raw.assets[k].source)
+    const info=await page.evaluate(async keys=>{
       const T=await import('three')
       const scene=window.__scene,layout=scene.getObjectByName('srd_layout')
       const body=window.__charModel.getObjectsByProperty('name','Body').find(o=>o.isMesh)
       const cases=layout.children.filter(p=>p.userData.layoutAsset.endsWith('cabinet_03b'))
       const invisible=new Set(),fallbacks=new Set(),arenaFallbacks=new Set()
-      const centres=[],mineSlots=[]
+      const centres=[],mineSlots=[],prefabs=[]
       for(const asset of layout.children){
         const id=asset.userData.layoutAsset
         if(/(?:minebox_0[13]|carton_01|underironplate_02|under_poster_18|understeelframe_01|bd_under_furnacedome)_lod0$/.test(id)){
@@ -35,6 +36,16 @@ try{
             new T.Box3().setFromObject(asset).getCenter(new T.Vector3()).toArray()])
         }
         if(/collider/i.test(id))continue
+        if(keys.includes(id)){
+          const box=new T.Box3().setFromObject(asset)
+          const meshes=[]
+          asset.traverseVisible(m=>{
+            if(m.isMesh)meshes.push({node:m.name,slots:[m.material].flat().map(mat=>
+              mat.visible&&mat.map&&!mat.userData.arenaFallback?mat.name:null)})
+          })
+          prefabs.push({id,position:asset.position.toArray(),centre:box.getCenter(new T.Vector3()).toArray(),
+            size:box.getSize(new T.Vector3()).toArray(),meshes})
+        }
         let drawn=false
         asset.traverseVisible(o=>{
           if(!o.isMesh)return
@@ -50,9 +61,9 @@ try{
       return {count:layout.children.length,centres,mineSlots,reflection:!!scene.getObjectByName('MarbleReflection'),
         walls:window.__collision.walls.size,cases:cases.map(p=>p.position.x),
         invisible:[...invisible],fallbacks:[...fallbacks],arenaFallbacks:[...arenaFallbacks],
-        height:window.__charModel.userData.visibleHeight,
+        prefabs,height:window.__charModel.userData.visibleHeight,
         toon:[body.material].flat().filter(m=>m.visible).every(m=>m.isShaderMaterial)}
-    })
+    },prefabKeys)
     console.log(id,info.count,'instances',info.walls,'wall meshes',errors.slice(0,2))
     console.log('Hidden non-collider assets',info.invisible.length,'with local finishes',info.fallbacks.length+info.arenaFallbacks.length)
     assert.equal(info.count,raw.instances.length)
@@ -114,9 +125,43 @@ try{
       for(const pair of info.mineSlots)assert.deepEqual(pair,mine.slots)
       assert(requests.has(raw.lift.mesh))
       const dir='data/layout/m305/blocks/'
-      const blocks=await Promise.all((await readdir(dir)).filter(n=>n.includes('MAZ')).map(async file=>
+      const blocks=await Promise.all((await readdir(dir)).filter(n=>n.endsWith('_BlockData.json')&&!n.includes('_BAT_')).map(async file=>
         JSON.parse(await readFile(dir+file,'utf8')).StagePrefabInfoList))
       const placements=blocks.flat().filter(b=>b.Active!==0)
+      assert.equal(raw.stats.placements,raw.instances.length+raw.stats.skipped)
+      assert.deepEqual(raw.stats.unresolvedList,['chap01_grd_m305_pb_ground_concrete_01_collider'])
+      assert.equal(info.prefabs.length,42)
+      let maxError=0,renderers=0
+      for(const {id,position:[x,y,z],centre,size,meshes} of info.prefabs){
+        const src=placements.find(p=>p.AssetPath.toLowerCase().endsWith('/'+id+'.prefab')&&
+          Math.hypot((p.PosX||0)+x,(p.PosY||0)-y,(p.PosZ||0)-z)<.001)
+        const {Center:c,Size:d}=src.Bound
+        const error=Math.max(Math.hypot(centre[0]+c.X,centre[1]-c.Y,centre[2]-c.Z),
+          Math.hypot(size[0]-d.X,size[1]-d.Y,size[2]-d.Z))
+        assert(error<.001,id+' world bounds '+error)
+        maxError=Math.max(maxError,error)
+        const e=raw.bindingEvidence[id]
+        const alias=/rock_19|bridgewhistle/.test(id)
+        assert.equal(e.source,alias?'bounds':'prefab')
+        assert.equal(e.materialSource,id.includes('rock_19')?'family':'renderer')
+        if(!alias)assert.equal(e.requested,e.resolved)
+        assert.equal(meshes.length,id.includes('secondaryscreen')?12:1)
+        assert.equal(meshes.length,e.renderers.length)
+        for(const {node,slots} of meshes){
+          renderers++
+          const ref=e.renderers.find(r=>r.node.split('/').at(-1)===node)
+          assert.match(ref.meshPathId,/^-?[0-9]+$/)
+          assert(slots.length>0)
+          assert.deepEqual(slots,ref.slots.length===1?slots.map(()=>ref.slots[0]):ref.slots)
+          for(const slot of slots){
+            const mat=raw.materials[slot]
+            assert(requests.has((mat.secondtex||mat.map).url),slot)
+            if(mat.thirdtex)assert(requests.has(mat.thirdtex.url))
+          }
+        }
+      }
+      assert.equal(renderers,53)
+      console.log('Prefab placements',info.prefabs.length,'renderers',renderers,'max bounds error (m)',maxError)
       for(const [id,[x,y,z],yaw,centre] of info.centres){
         const {X,Y,Z}=placements.find(p=>p.AssetPath.toLowerCase().endsWith('/'+id+'.prefab')&&
           Math.abs((p.RotY||0)-yaw)<.005&&Math.hypot(p.PosX+x,p.PosY-y,p.PosZ-z)<.005).Bound.Center
