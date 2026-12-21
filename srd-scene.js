@@ -34,6 +34,9 @@ const slotOf=name=>{
 }
 
 export function createSrdSceneLoader(config,warn){
+  // museum hall treatments (vault/pool/wash/marble inlay) only apply to the museum;
+  // other scenes render straight PBR with the game's own packed-channel values
+  const isMuseumScene=config.layout?config.layout.scene==='museum':(config.parts||[]).some(pt=>/int_museum/.test(pt.name||''))
   const texCache=new Map()
   async function tex(ref,srgb){
     if(!ref?.url)return null
@@ -91,13 +94,14 @@ export function createSrdSceneLoader(config,warn){
       }
       // packed-channel shader: metalness from albedo alpha, roughness from normal alpha,
       // plus the marble hall treatment (tile seams, inlay, pool wash, exhibit AO).
-      m.customProgramCacheKey=()=>slot+'-srd'
+      m.customProgramCacheKey=()=>slot+'-srd'+(isMuseumScene?'-mus':'-gen')
       m.onBeforeCompile=shader=>{
-        if(slot==='stone')shader.defines.MARBLE=1
+        if(slot==='stone'&&isMuseumScene)shader.defines.MARBLE=1
+        if(isMuseumScene)shader.defines.HALLTREAT=1
         shader.vertexShader='varying vec3 hallPos;\n'+shader.vertexShader.replace('#include <begin_vertex>',
           '#include <begin_vertex>\n hallPos=(modelMatrix*vec4(position,1.)).xyz;')
-        shader.uniforms.smoothGain={value:data.smoothness}
-        shader.uniforms.metalGain={value:metal*data.metal}
+        shader.uniforms.smoothGain={value:isMuseumScene?data.smoothness:data.smoothness*.5}
+        shader.uniforms.metalGain={value:isMuseumScene?metal*data.metal:0}
         shader.fragmentShader='uniform float smoothGain, metalGain; varying vec3 hallPos;\n'+shader.fragmentShader
           .replace('#include <roughnessmap_fragment>',`
             float roughnessFactor = roughness;
@@ -117,9 +121,11 @@ export function createSrdSceneLoader(config,warn){
             float pool=pow(max(0.,cos((hallPos.z+.45)*.347)),4.);
             float foot=mix(.52,1.,smoothstep(.66,1.52,hallPos.y));
             float wash=exp(-.45*abs(hallPos.y-3.6))*pow(max(0.,cos(hallPos.z*1.12-1.6)),6.);
-            outgoingLight*=mix(vec3(.70,.77,1.),vec3(1.18,1.07,.92),pool*.72+sky*.28)*vault*foot;
             float wall=1.-abs(normalize(cross(dFdx(hallPos),dFdy(hallPos))).y);
+            #ifdef HALLTREAT
+            outgoingLight*=mix(vec3(.70,.77,1.),vec3(1.18,1.07,.92),pool*.72+sky*.28)*vault*foot;
             outgoingLight+=diffuseColor.rgb*vec3(1.05,.64,.28)*wash*wall;
+            #endif
             #ifdef MARBLE
               vec2 tile=hallPos.xz/1.8;
               vec2 seam=abs(fract(tile+.5)-.5)/max(fwidth(tile),vec2(.0001));
