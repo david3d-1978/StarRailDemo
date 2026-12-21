@@ -1,0 +1,70 @@
+using System.Text.Json;
+using AnimeStudio;
+
+namespace SrData;
+
+// Layout-driven scene assembly: reads vendored StageData block JSONs (from the game's
+// design data, mirrored in data/layout/<scene>/blocks/*.json) and instantiates every
+// placed prefab at its world transform. Geometry comes from the fbx model containers;
+// materials bind by stem-matching conventions (m_<stem> / <stem> variants).
+public sealed class LayoutAssembler
+{
+    readonly SrdIndex _index;
+    readonly BundleLoader _loader;
+    readonly Game _game;
+
+    public LayoutAssembler(SrdIndex index, BundleLoader loader, Game game)
+    {
+        _index = index; _loader = loader; _game = game;
+    }
+
+    public sealed class Placement
+    {
+        public string assetPath = "";
+        public string stem = "";
+        public float px, py, pz, rotX, rotY, sx = 1, sy = 1, sz = 1;
+        public string layer = "";
+        public string block = "";
+    }
+
+    // Parse one block json file into placements (missing numeric fields default to identity).
+    public static List<Placement> ParseBlock(string path)
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        var result = new List<Placement>();
+        var blockName = Path.GetFileNameWithoutExtension(path);
+        foreach (var item in doc.RootElement.GetProperty("StagePrefabInfoList").EnumerateArray())
+        {
+            if (!item.TryGetProperty("AssetPath", out var ap)) continue;
+            if (item.TryGetProperty("Active", out var act) && act.GetInt32() == 0) continue;
+            float F(string key, float def = 0) => item.TryGetProperty(key, out var v) ? (float)v.GetDouble() : def;
+            var assetPath = ap.GetString()!;
+            result.Add(new Placement
+            {
+                assetPath = assetPath,
+                stem = Path.GetFileNameWithoutExtension(assetPath).ToLowerInvariant(),
+                px = F("PosX"), py = F("PosY"), pz = F("PosZ"),
+                rotX = F("RotX"), rotY = F("RotY"),
+                sx = F("ScaleX", 1) == 0 ? 1 : F("ScaleX", 1),
+                sy = F("ScaleY", 1) == 0 ? 1 : F("ScaleY", 1),
+                sz = F("ScaleZ", 1) == 0 ? 1 : F("ScaleZ", 1),
+                layer = item.TryGetProperty("LayerName", out var ln) ? ln.GetString() ?? "" : "",
+                block = blockName,
+            });
+        }
+        return result;
+    }
+
+    // Resolve a placement stem to its fbx model container path in the bundle index.
+    // Tries exact stem, ±lod0 variants; returns null when unresolvable.
+    public string? ResolveModelContainer(string stem, string chapter = "chapter01")
+    {
+        var mv = $"assets/asbres/stages/originalrespos/{chapter}/_dependencies/model/";
+        var variants = new List<string> { stem };
+        if (!stem.EndsWith("_lod0")) variants.Add(stem + "_lod0");
+        else variants.Add(stem[..^5]);
+        foreach (var v in variants.Distinct())
+            if (_index.TryGet(mv + v + ".fbx", out _, out _)) return mv + v + ".fbx";
+        return null;
+    }
+}

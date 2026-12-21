@@ -66,6 +66,25 @@ async function init(){
  const {model,title,library,choose}=await loadCharacter($('model'),warn)
  scene.add(model)
  window.__charModel=model
+ // floating fix: the converted rig carries a static structural lift the game rig doesn't
+ // have. After the first animation frames settle, measure the ankle's excess height above
+ // the ground the model stands on and sink the rig's inner container to compensate.
+ setTimeout(()=>{
+  try{
+   let ankle=null
+   model.traverse(o=>{if(!ankle&&o.isBone&&o.name==='Ankle_L')ankle=o})
+   if(!ankle)return
+   model.updateMatrixWorld(true)
+   const av=new T.Vector3(),rv=new T.Vector3()
+   ankle.getWorldPosition(av)
+   model.getWorldPosition(rv)
+   const excess=av.y-rv.y-0.09
+   if(excess>0.06){
+    for(const child of model.children)child.position.y-=excess
+    console.log('rig lift calibrated',excess.toFixed(3))
+   }
+  }catch(e){console.warn('lift calibration failed',e.message)}
+ },2500)
  const mats=[],keys=new Set(),palette=new Map()
  let bones=0,tris=0,paused=false,manual=false,cartoon=false,turn=0,preview
  function toonFor(m){

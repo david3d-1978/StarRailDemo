@@ -59,7 +59,31 @@ export async function loadWorld(scene,warn,report,renderer){
   if(config.format==='srd/1'&&config.type==='scene'){
     const collision=new CollisionWorld()
     const srd=await loadSrdWorld(config,scene,warn,report,collision,renderer)
-    collision.place(srd.spawn)
+    window.__collision=collision
+    // spawn auto-correction: layout-driven scenes may have the authored spawn over void
+    // or non-walkable collision. Spiral-scan outward for the nearest x/z where solid
+    // ground exists within a sane drop, then relocate the spawn there.
+    try{collision.place(srd.spawn)}
+    catch(e){
+      const probe=srd.spawn.clone()
+      let fixed=false
+      for(let r=2;r<=40&&!fixed;r+=2){
+        for(let a=0;a<16&&!fixed;a++){
+          const t=a/16*Math.PI*2
+          probe.x=srd.spawn.x+Math.cos(t)*r
+          probe.z=srd.spawn.z+Math.sin(t)*r
+          probe.y=srd.spawn.y+30
+          const g=collision.ground(probe,32,60)
+          if(Number.isFinite(g)){
+            srd.spawn.set(probe.x,g+1,probe.z)
+            console.log('spawn relocated to',srd.spawn.x.toFixed(1),srd.spawn.y.toFixed(1),srd.spawn.z.toFixed(1))
+            fixed=true
+          }
+        }
+      }
+      if(!fixed){console.warn("place fail at",srd.spawn.x,srd.spawn.y,srd.spawn.z,e.message);throw e}
+      collision.place(srd.spawn)
+    }
     // bake collision from collider-part meshes in loaded chunks
     async function bakeChunk(c){
       if(c._baked)return
@@ -76,7 +100,8 @@ export async function loadWorld(scene,warn,report,renderer){
       yaw:T.MathUtils.degToRad(config.yaw??0),
       collision,
       update:srd.update,
-      museum:true,
+      // museum-only dressing (atmosphere/SSR/reflector) gates on actual museum content
+      museum:(config.parts||[]).some(p=>/int_museum/.test(p.name||'')),
       icon:config.icon,
       profiles:config.lighting?.profiles,
     }

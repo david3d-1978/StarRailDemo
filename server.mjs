@@ -43,6 +43,14 @@ const server=createServer(async(req,res)=>{
         const upstream=await fetch('http://127.0.0.1:5290/srd/scene/'+(config.sceneId||'museum'),{signal:AbortSignal.timeout(300000)}).catch(()=>null)
         if(!upstream)return res.writeHead(502).end('数据服务未启动')
         const manifest=await upstream.json()
+        if(manifest && config.sceneId && config.sceneId!=='museum'){
+          const lay=await fetch('http://127.0.0.1:5290/srd/layout/'+config.sceneId,{signal:AbortSignal.timeout(300000)}).catch(()=>null)
+          if(lay&&lay.ok){
+            manifest.layout=await lay.json()
+            // layout materials merge into the scene material dict so stem matching finds them
+            if(manifest.layout.materials)manifest.materials={...manifest.layout.materials,...(manifest.materials||{})}
+          }
+        }
         if(manifest && config.environmentRoot){
           const {environmentProfiles}=await import('./env-profile.mjs')
           manifest.lighting=await environmentProfiles(config.environmentRoot).catch(()=>null)

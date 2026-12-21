@@ -74,7 +74,7 @@ export function createSrdSceneLoader(config,warn){
       const [metal,rough]=({
         stone:[0,.36],cool:[0,.85],warm:[0,.86],wood:[.1,.55],ceiling:[.08,.63],
         panels:[.6,.48],trim:[.93,.31],roof:[.68,.52],sign:[.61,.54],glass:[.05,.1]
-      })[slot]||[.72,.55]
+      })[slot]||[0,.62]
       const m=new T.MeshStandardMaterial({name,side:T.DoubleSide,roughness:rough,metalness:0})
       if(slot==='stone')m.color.set(0x99afbd)
       if(slot==='cool')m.color.set(0xabc1db)
@@ -193,8 +193,16 @@ export function createSrdSceneLoader(config,warn){
       const names=mesh.userData.materialNames
       const slots=slotsForMesh(mesh.name)
       const mats=[mesh.material].flat()
+      // stem fallback: scenes like m305 use deterministic naming — the material is
+      // "M_"+mesh stem with the lod digit dropped (bleachers_01_Lod0 -> M_Chap01_BD_M305_bleachers_01_Lod)
+      const stemKey=(()=>{
+        const base=mesh.name.replace(/_?lod\d*$/i,'')
+        const cand='m_'+base
+        return Object.keys(config.materials||{}).find(k=>k.toLowerCase()===cand.toLowerCase())
+          ||Object.keys(config.materials||{}).find(k=>k.toLowerCase().includes(base.toLowerCase().replace(/^chap01_/,'')))
+      })()
       const built=await Promise.all(mats.map((_,i)=>{
-        const realName=names[i]||(slots&&slots[i]?materialKeyFor(slots[i]):null)
+        const realName=names[i]||(slots&&slots[i]?materialKeyFor(slots[i]):null)||stemKey
         return realName?materialFor(realName):null
       }))
       for(let i=0;i<mats.length;i++){
@@ -427,6 +435,82 @@ async function dressRoom(group,matFor,furniture,extras=false){
   }))
 }
 
+// Layout-driven instance rendering: authoritative placements from design data.
+// Each unique asset is converted once (mesh blob -> template), instances clone the
+// template sharing geometry/materials, then apply world transform from the layout.
+export async function loadSrdLayoutInstances(layout,config,scene,warn,collision){
+  const {loadPart,materialFor}=createSrdSceneLoader(config,warn)
+  const group=new T.Group()
+  group.name='srd_layout'
+  const templates=new Map()
+  await Promise.all(Object.entries(layout.assets).map(async([stem,a])=>{
+    try{
+      const t=await loadPart({name:stem,mesh:a.mesh,collider:/collider/i.test(stem)})
+      // server-verified material binding: apply the matched material to every visible
+      // submesh — fbx containers carry no slot names, so the client fallback chain
+      // (slot table/stem guessing) is unreliable for props.
+      if(a.mat){
+        const m=await materialFor(a.mat)
+        if(m)t.root.traverse(o=>{
+          if(!o.isMesh)return
+          const mats=[o.material].flat()
+          // fill every unresolved (invisible) slot with the bound material;
+          // slots already resolved by stem matching keep their treatment
+          o.material=mats.map(x=>x.visible===false?m:x)
+          if(o.material.length===1)o.material=o.material[0]
+        })
+      }
+      templates.set(stem,t)
+    }catch(e){warn('布局资产失败 '+stem+' '+e.message)}
+  }))
+  let count=0
+  const colliderClones=[]
+  for(const inst of layout.instances){
+    const t=templates.get(inst.a)
+    if(!t)continue
+    const clone=t.root.clone(true)
+    clone.position.fromArray(inst.pos)
+    if(inst.rotY)clone.rotation.y=T.MathUtils.degToRad(inst.rotY)
+    if(inst.rotX)clone.rotation.x=T.MathUtils.degToRad(inst.rotX)
+    if(inst.scale)clone.scale.fromArray(inst.scale)
+    clone.userData.layoutAsset=inst.a
+    clone.updateMatrixWorld(true)
+    group.add(clone)
+    if(/collider/i.test(inst.a))colliderClones.push(clone)
+    count++
+  }
+  scene.add(group)
+  group.updateMatrixWorld(true)
+  if(collision){
+    // authoritative colliders from the layout itself (airwalls/ground concrete)
+    for(const clone of colliderClones){
+      clone.traverse(o=>{
+        if(!o.isMesh)return
+        const was=o.visible
+        o.visible=true
+        try{
+          const tree=bakeCollision(o)
+          // airwalls are game-flow fences that block open-looking space; skip them so
+          // walking follows visible geometry (experiment: concrete+visual ground suffice)
+          if(/airwall/i.test(clone.userData.layoutAsset)){/* not baked */}
+          else if(/camera/i.test(clone.userData.layoutAsset))collision.camera.add(tree)
+          else collision.trees.add(tree)
+        }catch(e){}
+        o.visible=was
+      })
+    }
+    // visible ground truth: walking surfaces baked from visible ground meshes
+    group.traverse(o=>{
+      if(!o.isMesh||!o.visible)return
+      if(!/grd|floor|ground|bleacher/i.test(o.name))return
+      if(o.userData._layoutBaked)return
+      o.userData._layoutBaked=true
+      try{collision.trees.add(bakeCollision(o))}catch(e){}
+    })
+  }
+  return {group,count}
+}
+
 // Streaming world loader mirroring world.js semantics, consuming service scene manifests.
 export async function loadSrdWorld(config,scene,warn,report,collision,renderer){
   const {loadPart}=createSrdSceneLoader(config,warn)
@@ -452,10 +536,13 @@ export async function loadSrdWorld(config,scene,warn,report,collision,renderer){
   for(const part of config.parts){
     if(part.error){warn('部件失败 '+part.name+' '+part.error);continue}
     const key=part.room||'Misc'
-    if(!chunkMap.has(key))chunkMap.set(key,{key,parts:[],...(museumRooms[key]||museumRooms.Misc)})
+    // museum rooms use measured centers; unknown (non-museum) zones default to always-nearby
+    // so single-zone scenes stream in before the spawn placement runs.
+    const layout=museumRooms[key]||{center:[0,0],radius:1e5}
+    if(!chunkMap.has(key))chunkMap.set(key,{key,parts:[],...layout})
     chunkMap.get(key).parts.push(part)
   }
-  const chunks=[...chunkMap.values()]
+  const chunks=config.layout?[]:[...chunkMap.values()]
   const loaded=new Map(),pending=new Map(),retry=new Map()
   const distance=(c,p)=>Math.hypot(c.center[0]-p.x,c.center[1]-p.z)-c.radius
   function refresh(){report(config.name,loaded.size,chunks.length,pending.size)}
@@ -495,6 +582,17 @@ export async function loadSrdWorld(config,scene,warn,report,collision,renderer){
         }catch(e){/* empty collider pieces are fine */}
         mesh.visible=false
       }
+      // ground truth: simplified collider volumes sit below the visual floor, so walking
+      // surfaces are baked from the visible ground meshes themselves
+      group.traverse(o=>{
+        if(!o.isMesh||!o.visible||o.userData.collisionTree)return
+        if(!/grd|floor|ground|bleacher/i.test(o.name))return
+        try{
+          const tree=bakeCollision(o)
+          collision.trees.add(tree)
+          o.userData.collisionTree=tree
+        }catch(e){/* degenerate pieces are fine */}
+      })
     }
     loaded.set(c,{group})
   }
@@ -541,8 +639,9 @@ export async function loadSrdWorld(config,scene,warn,report,collision,renderer){
       })
     }
   }
-  // marble floor reflection — same hand-tuned plane as the export gallery path
-  if(!scene.getObjectByName('MarbleReflection')){
+  // marble floor reflection — museum-specific hand-tuned plane
+  const isMuseum=chunks.some(c=>c.key.startsWith('Lobby'))
+  if(isMuseum&&!scene.getObjectByName('MarbleReflection')){
     const reflect=new Reflector(new T.PlaneGeometry(34.8,84),{
       textureWidth:640,textureHeight:360,multisample:0,clipBias:.001
     })
@@ -564,5 +663,11 @@ export async function loadSrdWorld(config,scene,warn,report,collision,renderer){
       `)
     scene.add(reflect)
   }
-  return {chunks,loaded,update,spawn}
+  // authoritative layout instances replace prefix-enumerated parts when present
+  let layoutInfo=null
+  if(config.layout?.instances){
+    layoutInfo=await loadSrdLayoutInstances(config.layout,config,scene,warn,collision)
+    report(config.name+' · 布局实例 '+layoutInfo.count,1,1,0)
+  }
+  return {chunks,loaded,update,spawn,layoutInfo}
 }

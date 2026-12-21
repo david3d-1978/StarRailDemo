@@ -63,6 +63,59 @@ app.MapGet("/srd/blob/{hash}", (string hash) =>
     return Results.Bytes(data, "application/octet-stream");
 });
 
+app.MapGet("/srd/debug/prefab", (string path) =>
+{
+    try
+    {
+        var entries = index.Prefix(path);
+        if (entries.Count == 0) return Results.Json(new { error = "no entries" });
+        var distinct = entries.Select(e => (e.block, e.offset)).Distinct().ToList();
+        var am = loader.Load(distinct);
+        var report = new List<object>();
+        foreach (var f in am.assetsFileList)
+        {
+            // hierarchy: transforms tell parentage; renderers tell mesh/material refs
+            var gos = f.Objects.OfType<GameObject>().ToDictionary(g => g.m_PathID);
+            var trs = f.Objects.OfType<Transform>().ToDictionary(t => t.m_PathID);
+            var nodes = new List<object>();
+            foreach (var kv in trs)
+            {
+                var t = kv.Value;
+                var goId = t.m_GameObject.m_PathID;
+                gos.TryGetValue(goId, out var go);
+                var comps = new List<string>();
+                if (go != null)
+                {
+                    if (go.m_MeshRenderer != null)
+                    {
+                        var mats = go.m_MeshRenderer.m_Materials.Select(m => m.m_PathID + "@" + m.m_FileID).ToArray();
+                        comps.Add("MeshRenderer[" + string.Join(",", mats) + "]");
+                    }
+                    if (go.m_MeshFilter != null)
+                        comps.Add("MeshFilter[mesh=" + go.m_MeshFilter.m_Mesh.m_PathID + "@" + go.m_MeshFilter.m_Mesh.m_FileID + "]");
+                    if (go.m_Animator != null) comps.Add("Animator");
+                }
+                nodes.Add(new
+                {
+                    name = go?.m_Name ?? "?",
+                    father = t.m_Father.m_PathID,
+                    self = kv.Key,
+                    pos = new[] { t.m_LocalPosition.X, t.m_LocalPosition.Y, t.m_LocalPosition.Z },
+                    rot = new[] { t.m_LocalRotation.X, t.m_LocalRotation.Y, t.m_LocalRotation.Z, t.m_LocalRotation.W },
+                    scale = new[] { t.m_LocalScale.X, t.m_LocalScale.Y, t.m_LocalScale.Z },
+                    comps,
+                });
+            }
+            // meshes + materials inventory in-file
+            var meshObjs = f.Objects.OfType<Mesh>().Select(m2 => new { m2.m_Name, m2.m_PathID }).ToArray();
+            var matObjs = f.Objects.OfType<Material>().Select(m3 => new { m3.m_Name, m3.m_PathID }).ToArray();
+            report.Add(new { nodes, meshes = meshObjs, materials = matObjs, externals = f.m_Externals.Select((x,i) => (i+1) + ":" + x.pathName).ToArray() });
+        }
+        return Results.Json(report);
+    }
+    catch (Exception ex) { return Results.Json(new { error = ex.Message + "|" + ex.StackTrace?.Substring(0, Math.Min(200, ex.StackTrace?.Length ?? 0)) }); }
+});
+
 app.MapGet("/srd/debug/mergediag/{id}", (string id) =>
 {
     try
@@ -481,6 +534,412 @@ app.MapGet("/srd/debug/skinning/{id}", (string id) =>
     }
 });
 
+
+// Generic scene assembly: matcher-driven container discovery so any static stage scene
+// can be direct-read. Scenes register a filename matcher; museum keeps its exact endpoint.
+object AssembleScene(
+    SrdIndex index, SceneAssembler sceneAssembler, string cacheDir,
+    string sceneId, string displayName,
+    Func<string, bool> modelMatch, Func<string, bool> matMatch, Func<string, bool> texMatch,
+    float[] spawn, Func<string, string> roomOf)
+{
+    var swTotal = System.Diagnostics.Stopwatch.StartNew();
+    const string modelDir = "assets/asbres/stages/originalrespos/chapter01/_dependencies/model/";
+    const string matDir = "assets/asbres/stages/originalrespos/chapter01/_dependencies/material/";
+    const string texDir = "assets/asbres/stages/originalrespos/chapter01/_dependencies/texture/";
+
+    // discover containers by scanning the dependency dirs with matchers
+    var modelContainers = new List<string>();
+    var allBundles = new List<(string block, long offset)>();
+    foreach (var e in index.Prefix(modelDir))
+    {
+        var stem = e.container[modelDir.Length..];
+        if (!stem.EndsWith(".fbx", StringComparison.OrdinalIgnoreCase)) continue;
+        if (!modelMatch(stem)) continue;
+        // keep only lod0/unsuffixed — loading every LOD variant stacks copies and z-fights
+        var lodm = System.Text.RegularExpressions.Regex.Match(stem, @"_lod(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (lodm.Success && lodm.Groups[1].Value != "0") continue;
+        modelContainers.Add(e.container);
+        allBundles.Add((e.block, e.offset));
+    }
+    foreach (var e in index.Prefix(matDir))
+    {
+        var stem = e.container[matDir.Length..];
+        if (!stem.EndsWith(".mat", StringComparison.OrdinalIgnoreCase)) continue;
+        if (!matMatch(stem)) continue;
+        allBundles.Add((e.block, e.offset));
+    }
+    foreach (var e in index.Prefix(texDir))
+    {
+        var stem = e.container[texDir.Length..];
+        if (!texMatch(stem)) continue;
+        allBundles.Add((e.block, e.offset));
+    }
+    if (modelContainers.Count == 0) throw new InvalidDataException("no model containers matched for scene " + sceneId);
+
+    var shared = sceneAssembler.LoadShared(allBundles);
+    var sharedObjects = shared.assetsFileList.SelectMany(f => f.Objects).ToList();
+    var materials = sharedObjects.OfType<Material>()
+        .GroupBy(m => m.m_Name).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+    var textures = sharedObjects.OfType<Texture2D>()
+        .GroupBy(t => t.m_Name).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+    var texCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    string? TexUrl(string? name)
+    {
+        if (string.IsNullOrEmpty(name)) return null;
+        if (!textures.TryGetValue(name, out var t)) return null;
+        if (texCache.TryGetValue(name, out var h)) return h;
+        h = StoreBlob(Serializers.SerializeTexture(t));
+        texCache[name] = h;
+        return h;
+    }
+    object? TexRef(string? name)
+    {
+        var h = TexUrl(name);
+        return h == null ? null : new { url = "/srd/blob/" + h, type = "texture" };
+    }
+
+    var matsOut = new Dictionary<string, object>();
+    foreach (var kv in materials)
+    {
+        var mat = kv.Value;
+        var entry = new Dictionary<string, object>();
+        foreach (var texEnv in mat.m_SavedProperties.m_TexEnvs)
+        {
+            if (!texEnv.Value.m_Texture.TryGet<Texture2D>(out var t)) continue;
+            var r = TexRef(t.m_Name);
+            if (r == null) continue;
+            var key = texEnv.Key.ToLowerInvariant();
+            if (key.Contains("albedo") || key == "_maintex" || key == "_basemap") entry["map"] = r;
+            else if (key.Contains("normal")) entry["normal"] = r;
+            else entry[key.TrimStart('_')] = r;
+        }
+        var colors = new Dictionary<string, object>();
+        foreach (var c in mat.m_SavedProperties.m_Colors) colors[c.Key] = new[] { c.Value.R, c.Value.G, c.Value.B, c.Value.A };
+        var floats = new Dictionary<string, object>();
+        foreach (var f in mat.m_SavedProperties.m_Floats) floats[f.Key] = f.Value;
+        entry["colors"] = colors;
+        entry["floats"] = floats;
+        matsOut[kv.Key] = entry;
+    }
+
+    var parts = new List<object>();
+    var preload = new List<string>();
+    foreach (var container in modelContainers)
+    {
+        var stem = container.Substring(modelDir.Length);
+        stem = stem.Substring(0, stem.Length - ".fbx".Length);
+        bool collider = stem.Contains("collider", StringComparison.OrdinalIgnoreCase) || stem.EndsWith("_sc", StringComparison.OrdinalIgnoreCase);
+        byte[] meshBytes;
+        try
+        {
+            var conv = ConvertOneInShared(shared, stem);
+            if (conv == null) { parts.Add(new { name = stem, error = "no converter" }); continue; }
+            meshBytes = Serializers.SerializeModel(conv);
+        }
+        catch (Exception ex)
+        {
+            parts.Add(new { name = stem, error = ex.Message });
+            continue;
+        }
+        var hash = StoreBlob(meshBytes);
+        var url = "/srd/blob/" + hash;
+        preload.Add(url);
+        var room = roomOf(stem);
+        parts.Add(new { name = stem, mesh = url, room, collider });
+    }
+
+    return new
+    {
+        name = displayName,
+        format = "srd/1",
+        type = "scene",
+        spawn,
+        materials = matsOut,
+        parts,
+        preload = preload.Distinct().ToArray(),
+        timing = new { totalMs = swTotal.ElapsedMilliseconds },
+    };
+}
+
+
+// Layout-driven instance placements: vendored StageData blocks -> world-space instances.
+app.MapGet("/srd/layout/{id}", (string id) =>
+{
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    var cacheFile = Path.Combine(cacheDir, "manifest_layout_" + id + ".json");
+    if (File.Exists(cacheFile))
+        return Results.Text(File.ReadAllText(cacheFile), "application/json");
+    try
+    {
+        var layoutDir = Path.Combine(cfg["LayoutDir"] ?? Path.Combine(AppContext.BaseDirectory, "layout"), id, "blocks");
+        if (!Directory.Exists(layoutDir))
+            return Results.Json(new { error = "no layout dir " + layoutDir }, statusCode: 404);
+        var la = new LayoutAssembler(index, loader, game);
+        var placements = new List<LayoutAssembler.Placement>();
+        foreach (var f in Directory.GetFiles(layoutDir, "*_BlockData.json"))
+        {
+            if (f.Contains("_BAT_", StringComparison.OrdinalIgnoreCase)) continue; // battle-arena dup blocks
+            placements.AddRange(LayoutAssembler.ParseBlock(f));
+        }
+        if (placements.Count == 0)
+            return Results.Json(new { error = "no placements" }, statusCode: 404);
+
+        // unique assets -> model containers
+        var byStem = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); // stem -> container
+        var unresolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in placements)
+        {
+            if (byStem.ContainsKey(p.stem) || unresolved.Contains(p.stem)) continue;
+            var c = la.ResolveModelContainer(p.stem);
+            if (c != null) byStem[p.stem] = c; else unresolved.Add(p.stem);
+        }
+
+        // load all model containers into one shared manager
+        var modelBundles = new List<(string block, long offset)>();
+        foreach (var c in byStem.Values.Distinct())
+            foreach (var e in index.Prefix(c))
+                modelBundles.Add((e.block, e.offset));
+        var shared = sceneAssembler.LoadShared(modelBundles);
+
+        // convert one mesh per unique stem; mesh blobs dedupe by container
+        var texDummy = new Dictionary<string, int>();
+        var assetsOut = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        var meshBlobs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); // container -> url
+        var preload = new List<string>();
+        var convErrors = new Dictionary<string, string>();
+        foreach (var kv in byStem)
+        {
+            var stem = kv.Key;
+            var container = kv.Value;
+            var fileStem = Path.GetFileNameWithoutExtension(container);
+            if (!meshBlobs.TryGetValue(container, out var url))
+            {
+                var conv = ConvertOneInShared(shared, fileStem);
+                if (conv == null) { convErrors[stem] = "no converter"; continue; }
+                try
+                {
+                    var hash = StoreBlob(Serializers.SerializeModel(conv));
+                    url = "/srd/blob/" + hash;
+                    meshBlobs[container] = url;
+                    preload.Add(url);
+                }
+                catch (Exception ex) { convErrors[stem] = ex.Message; continue; }
+            }
+            assetsOut[stem] = new { mesh = url, container };
+        }
+
+        // instances: only for resolvable+converted assets
+        var instances = new List<object>();
+        var skipped = 0;
+        foreach (var p in placements)
+        {
+            if (!assetsOut.ContainsKey(p.stem)) { skipped++; continue; }
+            instances.Add(new
+            {
+                a = p.stem,
+                pos = new[] { p.px, p.py, p.pz },
+                rotY = p.rotY == 0 ? (float?)null : p.rotY,
+                rotX = p.rotX == 0 ? (float?)null : p.rotX,
+                scale = (p.sx == 1 && p.sy == 1 && p.sz == 1) ? (float[]?)null : new[] { p.sx, p.sy, p.sz },
+                layer = p.layer,
+            });
+        }
+
+        // material assembly: stem-match material containers per unique asset, then
+        // load their texture containers so serialization embeds real texture blobs.
+        var matDir = "assets/asbres/stages/originalrespos/chapter01/_dependencies/material/";
+        var texDir = "assets/asbres/stages/originalrespos/chapter01/_dependencies/texture/";
+        var allMats = index.Prefix(matDir).Select(e => e.container).ToList();
+        string CoreOf(string stem)
+        {
+            var c = stem;
+            if (c.EndsWith("_lod0")) c = c[..^5];
+            return c;
+        }
+        // longest-prefix matching: material core must prefix-match the asset core (m_ optional)
+        var stemMatContainer = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var neededMatContainers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var stem in byStem.Keys)
+        {
+            var core = CoreOf(stem);
+            string? best = null; var bestLen = 0;
+            foreach (var mc in allMats)
+            {
+                var mstem = Path.GetFileNameWithoutExtension(mc).ToLowerInvariant();
+                var mcore = mstem.StartsWith("m_") ? mstem[2..] : mstem;
+                if (mcore.Length < 8) continue;
+                if (core.StartsWith(mcore, StringComparison.OrdinalIgnoreCase) || mcore.StartsWith(core, StringComparison.OrdinalIgnoreCase))
+                    if (mcore.Length > bestLen) { bestLen = mcore.Length; best = mc; }
+            }
+            if (best != null) { stemMatContainer[stem] = best; neededMatContainers.Add(best); }
+        }
+        // load matched materials into a fresh shared manager (meshes already converted)
+        var matBundles = new List<(string block, long offset)>();
+        foreach (var mc in neededMatContainers)
+            foreach (var e in index.Prefix(mc)) matBundles.Add((e.block, e.offset));
+        var layMats = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        var texNamesNeeded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (matBundles.Count > 0)
+        {
+            var matShared = sceneAssembler.LoadShared(matBundles);
+            var matObjs = matShared.assetsFileList.SelectMany(f => f.Objects).OfType<Material>().ToList();
+            // texture names referenced: read raw texture refs by name from texenvs where resolvable by name
+            foreach (var m in matObjs)
+                foreach (var te in m.m_SavedProperties.m_TexEnvs)
+                    texNamesNeeded.Add(te.Key);
+            // texture containers matched by material stem: <mcore>_pack* textures share the family stem
+            var texBundles = new List<(string block, long offset)>();
+            var texWanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var mc in neededMatContainers)
+            {
+                var mstem = Path.GetFileNameWithoutExtension(mc).ToLowerInvariant();
+                var mcore = mstem.StartsWith("m_") ? mstem[2..] : mstem;
+                foreach (var te in index.Prefix(texDir + mcore))
+                    texWanted.Add(te.container);
+            }
+            foreach (var tc in texWanted)
+                foreach (var e in index.Prefix(tc)) texBundles.Add((e.block, e.offset));
+            var allTexObjs = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
+            if (texBundles.Count > 0)
+            {
+                var texShared = sceneAssembler.LoadShared(texBundles);
+                foreach (var t in texShared.assetsFileList.SelectMany(f => f.Objects).OfType<Texture2D>())
+                    allTexObjs.TryAdd(t.m_Name, t);
+            }
+            // also textures already referenced inside material manager externals may resolve by name
+            foreach (var m in matShared.assetsFileList.SelectMany(f => f.Objects).OfType<Texture2D>())
+                allTexObjs.TryAdd(m.m_Name, m);
+
+            var texBlobCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string? TexBlob(string? name)
+            {
+                if (string.IsNullOrEmpty(name) || !allTexObjs.TryGetValue(name, out var t)) return null;
+                if (texBlobCache.TryGetValue(name, out var h)) return h;
+                h = StoreBlob(Serializers.SerializeTexture(t));
+                texBlobCache[name] = h;
+                return h;
+            }
+            foreach (var m in matObjs)
+            {
+                var entry = new Dictionary<string, object>();
+                foreach (var te in m.m_SavedProperties.m_TexEnvs)
+                {
+                    // texture object refs usually don't resolve cross-bundle here; match by env key heuristics
+                    string? tname = null;
+                    if (te.Value.m_Texture.TryGet<Texture2D>(out var tref)) tname = tref.m_Name;
+                    else
+                    {
+                        // fallback: guess texture name from material family + env key suffix
+                        var mstem = m.m_Name.ToLowerInvariant();
+                        var mcore = mstem.StartsWith("m_") ? mstem[2..] : mstem;
+                        var key = te.Key.ToLowerInvariant();
+                        if (key.Contains("albedo") || key.Contains("maintex") || key.Contains("basemap")) tname = mcore + "_packalbedometal";
+                        else if (key.Contains("normal")) tname = mcore + "_packnormalsmooth";
+                    }
+                    var h = TexBlob(tname);
+                    if (h == null) continue;
+                    var r = new { url = "/srd/blob/" + h, type = "texture" };
+                    var key2 = te.Key.ToLowerInvariant();
+                    if (key2.Contains("albedo") || key2 == "_maintex" || key2 == "_basemap") entry["map"] = r;
+                    else if (key2.Contains("normal")) entry["normal"] = r;
+                    else entry[key2.TrimStart('_')] = r;
+                }
+                var colors = new Dictionary<string, object>();
+                foreach (var c in m.m_SavedProperties.m_Colors) colors[c.Key] = new[] { c.Value.R, c.Value.G, c.Value.B, c.Value.A };
+                var floats = new Dictionary<string, object>();
+                foreach (var f2 in m.m_SavedProperties.m_Floats) floats[f2.Key] = f2.Value;
+                entry["colors"] = colors;
+                entry["floats"] = floats;
+                layMats[m.m_Name] = entry;
+            }
+        }
+
+        // per-asset material binding: container stem -> material m_Name, written into assets
+        if (stemMatContainer.Count > 0 && layMats.Count > 0)
+        {
+            var containerMatName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var mc in neededMatContainers)
+            {
+                var cstem = Path.GetFileNameWithoutExtension(mc);
+                // material names mirror container stems (case-insensitive); find in serialized set
+                var found = layMats.Keys.FirstOrDefault(k => string.Equals(k, cstem, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals("m_" + k, cstem, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(k, cstem.StartsWith("m_") ? cstem[2..] : cstem, StringComparison.OrdinalIgnoreCase));
+                if (found != null) containerMatName[mc] = found;
+            }
+            foreach (var kv in stemMatContainer)
+            {
+                if (!containerMatName.TryGetValue(kv.Value, out var mname)) continue;
+                if (!assetsOut.TryGetValue(kv.Key, out var existing)) continue;
+                var e = (dynamic)existing;
+                assetsOut[kv.Key] = new { mesh = e.mesh, container = e.container, mat = mname };
+            }
+        }
+
+        var manifest = new
+        {
+            format = "srd/1",
+            type = "layout",
+            scene = id,
+            materials = layMats,
+            assets = assetsOut,
+            instances,
+            preload = preload.Distinct().ToArray(),
+            stats = new
+            {
+                placements = placements.Count,
+                uniqueAssets = byStem.Count,
+                unresolved = unresolved.Count,
+                convertErrors = convErrors.Count,
+                skipped,
+                unresolvedList = unresolved.Take(30).ToArray(),
+                errorList = convErrors.Take(20).ToArray(),
+            },
+            timing = new { totalMs = sw.ElapsedMilliseconds },
+        };
+        var json = JsonSerializer.Serialize(manifest);
+        try { File.WriteAllText(cacheFile, json); } catch { }
+        return Results.Text(json, "application/json");
+    }
+    catch (Exception ex)
+    {
+        return Results.Json(new { error = ex.Message, type = ex.GetType().Name }, statusCode: 500);
+    }
+});
+
+// copy vendored layout jsons next to the executable on build; see csproj LayoutContent
+app.MapGet("/srd/scene/{id}", (string id) =>
+{
+    var sceneCache = Path.Combine(cacheDir, "manifest_scene_" + id + ".json");
+    if (File.Exists(sceneCache))
+    {
+        Bump("manifest.hits");
+        return Results.Text(File.ReadAllText(sceneCache), "application/json");
+    }
+    try
+    {
+        object manifest;
+        if (id == "m305")
+        {
+            manifest = AssembleScene(index, sceneAssembler, cacheDir, id, "搏击竞技场",
+                stem => stem.Contains("_m305", StringComparison.OrdinalIgnoreCase),
+                stem => stem.Contains("_m305", StringComparison.OrdinalIgnoreCase),
+                stem => stem.Contains("_m305", StringComparison.OrdinalIgnoreCase),
+                new float[] { -1, 6, 24 },
+                stem => "Arena");
+        }
+        else return Results.Json(new { error = "unknown scene " + id }, statusCode: 404);
+        var sceneJson = JsonSerializer.Serialize(manifest);
+        try { File.WriteAllText(sceneCache, sceneJson); } catch { }
+        return Results.Text(sceneJson, "application/json");
+    }
+    catch (Exception ex)
+    {
+        return Results.Json(new { error = ex.Message, type = ex.GetType().Name }, statusCode: 500);
+    }
+});
 
 app.MapGet("/srd/scene/museum", () =>
 {

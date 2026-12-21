@@ -1,5 +1,6 @@
 # Local exports, sample output and machine-specific configuration
-data/
+data/*
+!data/layout/
 samples/
 export_*/
 *.local.json

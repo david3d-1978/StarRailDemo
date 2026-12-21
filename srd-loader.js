@@ -106,6 +106,32 @@ export async function loadSrdCharacter(config,warn){
   // SR clips are ACL-compressed humanoid data and the upstream converter only
   // yields accessory-bone tracks — so animation comes from the exported YAML
   // pipeline (static art assets), while meshes/textures/materials stay direct-read.
+  // Main's static height above the model root: the converted rig carries an offset the
+  // game rig doesn't, so animated pelvis heights double-count it (floating character).
+  let mainLift=0
+  {
+    // "Main" collides with same-named non-bone nodes — anchor on Root_M (a bone,
+    // unique) and measure its bind-pose height above the model root: in the game rig
+    // that height is supplied entirely by the animation track, so the whole static
+    // part is lift to correct.
+    let rm=null
+    root.traverse(o=>{if(!rm&&o.isBone&&o.name==='Root_M')rm=o})
+    if(rm){
+      root.updateMatrixWorld(true)
+      const mw=new T.Vector3(),rw=new T.Vector3()
+      rm.getWorldPosition(mw)
+      root.getWorldPosition(rw)
+      // bind pelvis height minus what the animation will supply (~0.93 for march7):
+      // simpler and rig-agnostic — the structural surplus above the root IS the lift
+      let bone=rm.parent,lift=0
+      while(bone&&bone!==root){
+        if(!bone.isBone)lift+=bone.position.y
+        bone=bone.parent
+      }
+      mainLift=Math.max(0,lift)
+      if(typeof window!=="undefined")window.__mainLift=mainLift
+    }
+  }
   // clips come from SRD blobs: the server merges the shared body-type base layer
   // (main skeleton) with the character accessory layer into every clip.
   const library=[]
@@ -115,7 +141,7 @@ export async function loadSrdCharacter(config,warn){
       const buf=await (await get(ref.url)).arrayBuffer()
       // stops/turns/starts are one-shot transitions — zero their root motion entirely
       const oneshot=/stop|turn|start|reverse|_bs_/i.test(ref.name||'')
-      const {clip,missing}=buildClip(buf,resolve,oneshot?'zero':'linear')
+      const {clip,missing}=buildClip(buf,resolve,oneshot?'zero':'linear',mainLift)
       if(missing.length)warn(ref.name+' 跳过 '+missing.length+' 个未匹配节点 '+missing.slice(0,2).join(', '))
       return clip
     })().catch(error=>{cached=undefined;throw error})

@@ -136,7 +136,7 @@ export function buildTexture(buf,{srgb=false}={}){
 }
 
 // ---- clip: tracks to KeyframeTrack ----
-export function buildClip(buf,resolve,rootMotion='linear'){
+export function buildClip(buf,resolve,rootMotion='linear',yCorrection=0){
   const {header,regionBuf}=parseSrd(buf)
   const missing=new Set()
   const tracks=[]
@@ -164,6 +164,9 @@ export function buildClip(buf,resolve,rootMotion='linear'){
             values[i*3]-=(lx-fx)*f
             values[i*3+2]-=(lz-fz)*f
           }
+          // the converted skeleton's Main node carries a static height offset the game rig
+          // doesn't have; animation Y assumes Main at origin — correct the double-count
+          values[i*3+1]-=yCorrection
         }
       }
     }
