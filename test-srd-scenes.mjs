@@ -1,0 +1,112 @@
+// Local integration test. Requires the running Node gateway and SrData service.
+import {chromium} from 'playwright'
+import assert from 'node:assert/strict'
+import {mkdir} from 'node:fs/promises'
+
+const base='http://127.0.0.1:'+(process.env.PORT||5190)
+await mkdir('data/checks',{recursive:true})
+const browser=await chromium.launch({channel:'chrome'})
+try{
+  for(const id of ['museum','m305']){
+    const page=await browser.newPage({viewport:{width:1152,height:720}})
+    page.setDefaultTimeout(45000)
+    const errors=[],requests=new Set()
+    page.on('pageerror',e=>errors.push(e.message))
+    page.on('console',m=>{if(m.type()==='error')errors.push(m.text().slice(0,320))})
+    page.on('response',r=>r.ok()?requests.add(new URL(r.url()).pathname):errors.push(r.url()+' '+r.status()))
+    const raw=await (await fetch('http://127.0.0.1:5290/srd/layout/'+id)).json()
+    const manifest=await (await fetch(base+'/api/scene?scene='+id)).json()
+    assert.equal(manifest.sceneId,id)
+    assert.deepEqual(manifest.layout.instances,raw.instances)
+    assert(raw.instances.length>0)
+    await page.goto(base+'/?scene='+id)
+    await page.locator('#stats[data-ready=true]').waitFor()
+    const info=await page.evaluate(()=>{
+      const scene=window.__scene,layout=scene.getObjectByName('srd_layout')
+      const body=window.__charModel.getObjectsByProperty('name','Body').find(o=>o.isMesh)
+      const cases=layout.children.filter(p=>p.userData.layoutAsset.endsWith('cabinet_03b'))
+      const invisible=new Set(),fallbacks=new Set()
+      for(const asset of layout.children){
+        const id=asset.userData.layoutAsset
+        if(/collider/i.test(id))continue
+        let drawn=false
+        asset.traverseVisible(o=>{
+          if(!o.isMesh)return
+          for(const m of [o.material].flat()){
+            if(m.visible)drawn=true
+            if(m.userData.museumFallback)fallbacks.add(id)
+          }
+        })
+        if(!drawn)invisible.add(id)
+      }
+      return {count:layout.children.length,reflection:!!scene.getObjectByName('MarbleReflection'),
+        walls:window.__collision.walls.size,cases:cases.map(p=>p.position.x),
+        invisible:[...invisible],fallbacks:[...fallbacks],
+        height:window.__charModel.userData.visibleHeight,
+        toon:[body.material].flat().filter(m=>m.visible).every(m=>m.isShaderMaterial)}
+    })
+    console.log(id,info.count,'instances',info.walls,'wall meshes',errors.slice(0,2))
+    console.log('Hidden non-collider assets',info.invisible.length,'with local finishes',info.fallbacks.length)
+    assert.equal(info.count,raw.instances.length)
+    for(const {mesh} of Object.values(raw.assets))assert(requests.has(mesh),mesh)
+    assert(info.toon&&info.height>1.5)
+    assert.equal(info.reflection,id==='museum')
+    const pos=async()=> (await page.getAttribute('#stats','data-position')).split(',').map(Number)
+    const start=await pos()
+    const key=page.keyboard
+    await key.press('h')
+    const frame=async(name)=>{
+      await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))))
+      return page.screenshot(name?{path:'data/checks/srd-'+name+'.png'}:{})
+    }
+    await page.evaluate(()=>{document.getElementById('reset').click();document.getElementById('pause').click()})
+    const baseline=await frame(id)
+    if(id==='museum'){
+      assert(!info.invisible.some(name=>/artillery_01|grab_02|cabinet_03b|museum_railing|lobby_02/.test(name)))
+      assert.deepEqual(start,[4.3,.67,-6.5])
+      assert(info.walls>0)
+      assert.deepEqual(info.cases,raw.instances.filter(i=>i.a.endsWith('cabinet_03b')).map(i=>-i.pos[0]))
+      assert.equal(await page.inputValue('#lighting'),'museum')
+      if(manifest.exhibitArt.art0){
+        assert(requests.has(manifest.exhibitArt.art0))
+        await page.evaluate(()=>document.querySelector('#projector').click())
+        assert(!baseline.equals(await frame('glass')),'projection switch')
+        await page.evaluate(()=>document.querySelector('#projector').click())
+      }
+      const mode=v=>page.evaluate(v=>{
+        const p=document.getElementById('pipeline')
+        p.value=v
+        p.dispatchEvent(new Event('change'))
+      },v)
+      await mode('ssr')
+      assert(!baseline.equals(await frame()),'planar fallback')
+      await mode('hybrid')
+      assert(baseline.equals(await frame()),'render round trip')
+      await page.evaluate(()=>document.getElementById('pause').click())
+      await key.down('w')
+      await page.waitForFunction(()=>Number(document.querySelector('#stats').dataset.position.split(',')[2])>1)
+      await key.up('w')
+      await key.press('Shift')
+      await page.waitForTimeout(650)
+      await key.down('d')
+      await page.waitForFunction(()=>Number(document.querySelector('#stats').dataset.position.split(',')[0])<2.2)
+      await page.waitForTimeout(550)
+      await key.up('d')
+      const wall=await pos()
+      console.log('cabinet contact',wall)
+      assert(Math.abs(wall[0]-2.15)<.05)
+      await key.down('w')
+      await page.waitForFunction(()=>Number(document.querySelector('#stats').dataset.position.split(',')[2])>4.5)
+      await key.up('w')
+      assert(Math.abs((await pos())[0]-2.15)<.05,'cabinet slide')
+    }else{
+      assert.equal(info.fallbacks.length,0)
+      assert(await page.locator('#environment').isHidden())
+      assert(![...requests].some(url=>url.startsWith('/art/')))
+      assert(start.every(Number.isFinite))
+    }
+    assert.equal(await page.textContent('#warning'),'')
+    assert.deepEqual(errors,[])
+    await page.close()
+  }
+}finally{await browser.close()}

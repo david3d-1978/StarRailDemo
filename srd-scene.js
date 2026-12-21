@@ -1,6 +1,6 @@
 import * as T from 'three'
 import {buildModel,buildTexture} from './srd.js'
-import {Reflector} from 'three/addons/objects/Reflector.js'
+import {environmentMaterial,packedMaterial,splitStairs,stairMaterial,installReflection} from './gallery.js'
 import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {bakeCollision} from './collision.js'
@@ -33,24 +33,32 @@ const slotOf=name=>{
   return 'trim'
 }
 
-export function createSrdSceneLoader(config,warn){
+function museumScene(config){
+  const id=config.sceneId??config.layout?.scene
+  return id?id==='museum':config.parts?.some(p=>/int_museum/i.test(p.name))??false
+}
+
+export function createSrdSceneLoader(config,warn,scene){
   // museum hall treatments (vault/pool/wash/marble inlay) only apply to the museum;
   // other scenes render straight PBR with the game's own packed-channel values
-  const isMuseumScene=config.layout?config.layout.scene==='museum':(config.parts||[]).some(pt=>/int_museum/.test(pt.name||''))
+  const isMuseumScene=museumScene(config)
   const texCache=new Map()
   async function tex(ref,srgb){
     if(!ref?.url)return null
-    if(!texCache.has(ref.url))texCache.set(ref.url,(async()=>{
+    const key=ref.url+(srgb?":color":":data")
+    if(!texCache.has(key))texCache.set(key,(async()=>{
       const buf=await (await get(ref.url)).arrayBuffer()
       return buildTexture(buf,{srgb})
     })().catch(e=>{warn('贴图失败 '+e.message);return null}))
-    return texCache.get(ref.url)
+    return texCache.get(key)
   }
 
   // find real material key in the service manifest by substring
   function materialKeyFor(slot){
     const needle=slotMaterial[slot]
     if(!needle)return null
+    const exact=Object.keys(config.materials||{}).find(k=>k.toLowerCase()==='m_chap01_int_museum_01_'+needle)
+    if(exact)return exact
     for(const key of Object.keys(config.materials||{})){
       if(key.toLowerCase().includes(needle))return key
     }
@@ -61,162 +69,147 @@ export function createSrdSceneLoader(config,warn){
   // Unity material floats/colors arrive in the service manifest, so the gains are
   // the game's own values, same as the export pipeline.
   const matCache=new Map()
+  const uniforms=scene.userData.roomUniforms
+  const finish=m=>uniforms?environmentMaterial(m,uniforms):m
+  const unique=(id,create)=>{
+    if(!matCache.has(id))matCache.set(id,Promise.resolve().then(create))
+    return matCache.get(id)
+  }
+  const accent=id=>unique('@'+id,()=>{
+    const m=({
+      gold:()=>mat(0xc49856,.73,.32),bronze:()=>mat(0x604536,.53,.45),
+      rope:()=>mat(0x992831,.02,.79),oak:()=>mat(0x593532,.08,.56),
+      patina:()=>mat(0x51616c,.62,.41),
+      window:()=>new T.MeshBasicMaterial({color:new T.Color(1.13,1.72,2.3),side:T.DoubleSide}),
+      caseGlass:()=>new T.MeshStandardMaterial({color:0x9accef,roughness:.26,transparent:true,
+        opacity:.095,depthWrite:false,side:T.FrontSide})
+    })[id]()
+    m.name=id
+    m.userData.museumFallback=true
+    return finish(m)
+  })
   async function materialFor(name){
-    if(matCache.has(name))return matCache.get(name)
-    const def=config.materials?.[name]
-    const promise=(async()=>{
-      const slot=slotOf(name)
+    return unique(name,async()=>{
+      const def=config.materials?.[name]
       const fl=def?.floats||{},co=def?.colors||{}
-      const data={
-        albedo:fl._AlbedoScale??1,
-        smoothness:fl._SmoothnessScale??1,
-        metal:fl._MetallicScale??fl._MetalScale??1,
-        ssr:fl._EnableSSR===1,
-        tint:co._BaseColor||co._TintColor||co._Color||null,
-      }
-      const [metal,rough]=({
-        stone:[0,.36],cool:[0,.85],warm:[0,.86],wood:[.1,.55],ceiling:[.08,.63],
-        panels:[.6,.48],trim:[.93,.31],roof:[.68,.52],sign:[.61,.54],glass:[.05,.1]
-      })[slot]||[0,.62]
-      const m=new T.MeshStandardMaterial({name,side:T.DoubleSide,roughness:rough,metalness:0})
-      if(slot==='stone')m.color.set(0x99afbd)
-      if(slot==='cool')m.color.set(0xabc1db)
-      if(slot==='warm')m.color.set(0xccaa94)
-      if(data.tint)m.color.setRGB(data.tint[0],data.tint[1],data.tint[2])
-      m.color.multiplyScalar(data.albedo)
-      if(slot==='glass'){
-        m.transparent=true;m.opacity=.18;m.depthWrite=false
-      }
-      if(def){
-        const [map,normal]=await Promise.all([tex(def.map,true),tex(def.normal,false)])
-        if(map)m.map=map
-        if(normal){m.normalMap=normal;m.normalScale.setScalar(slot==='trim'?.94:.8)}
-      }
-      // packed-channel shader: metalness from albedo alpha, roughness from normal alpha,
-      // plus the marble hall treatment (tile seams, inlay, pool wash, exhibit AO).
-      m.customProgramCacheKey=()=>slot+'-srd'+(isMuseumScene?'-mus':'-gen')
-      m.onBeforeCompile=shader=>{
-        if(slot==='stone'&&isMuseumScene)shader.defines.MARBLE=1
-        if(isMuseumScene)shader.defines.HALLTREAT=1
-        shader.vertexShader='varying vec3 hallPos;\n'+shader.vertexShader.replace('#include <begin_vertex>',
-          '#include <begin_vertex>\n hallPos=(modelMatrix*vec4(position,1.)).xyz;')
-        shader.uniforms.smoothGain={value:isMuseumScene?data.smoothness:data.smoothness*.5}
-        shader.uniforms.metalGain={value:isMuseumScene?metal*data.metal:0}
-        shader.fragmentShader='uniform float smoothGain, metalGain; varying vec3 hallPos;\n'+shader.fragmentShader
-          .replace('#include <roughnessmap_fragment>',`
-            float roughnessFactor = roughness;
-            #ifdef USE_NORMALMAP
-              float polish=texture2D(normalMap,vNormalMapUv).a;
-              roughnessFactor=mix(roughness,clamp(1.-polish*smoothGain,.18,.98),.72);
-            #endif
-          `)
-          .replace('#include <metalnessmap_fragment>',`
-            float metalnessFactor=diffuseColor.a*metalGain;
-            diffuseColor.a=1.;
-          `)
-          .replace('#include <opaque_fragment>',`
-            float underGallery=smoothstep(7.,13.,abs(hallPos.x));
-            float sky=1.-smoothstep(25.,35.,abs(hallPos.z-13.));
-            float vault=.61+.39*sky*(1.-underGallery);
-            float pool=pow(max(0.,cos((hallPos.z+.45)*.347)),4.);
-            float foot=mix(.52,1.,smoothstep(.66,1.52,hallPos.y));
-            float wash=exp(-.45*abs(hallPos.y-3.6))*pow(max(0.,cos(hallPos.z*1.12-1.6)),6.);
-            float wall=1.-abs(normalize(cross(dFdx(hallPos),dFdy(hallPos))).y);
-            #ifdef HALLTREAT
-            outgoingLight*=mix(vec3(.70,.77,1.),vec3(1.18,1.07,.92),pool*.72+sky*.28)*vault*foot;
-            outgoingLight+=diffuseColor.rgb*vec3(1.05,.64,.28)*wash*wall;
-            #endif
-            #ifdef MARBLE
-              vec2 tile=hallPos.xz/1.8;
-              vec2 seam=abs(fract(tile+.5)-.5)/max(fwidth(tile),vec2(.0001));
-              float grid=1.-smoothstep(.08,.83,min(seam.x,seam.y));
-              float inlay=1.-smoothstep(.012,.024,abs(abs(hallPos.x)-2.94));
-              vec3 polished=totalDiffuse+min(totalSpecular,vec3(.024));
-              vec2 exhibit=abs(vec2(hallPos.x+.1,min(abs(hallPos.z-2.),abs(hallPos.z-19.8))))-vec2(2.,3.7);
-              float ao=1.-.55*exp(-length(max(exhibit,0.))*3.);
-              outgoingLight=polished*vec3(.71,.80,.94)*vault*(.78+.34*pool)*ao;
-              outgoingLight*=1.-.36*grid;
-              outgoingLight=mix(outgoingLight,vec3(.53,.32,.115),inlay*sky);
-            #endif
-            #include <opaque_fragment>
-          `)
-        if(data.ssr&&(slot==='stone'||slot==='wood')){
-          shader.fragmentShader=shader.fragmentShader.replace('#include <dithering_fragment>',`
-            #include <dithering_fragment>
-            if(wall<.015)gl_FragColor.a=.1+.55*roughnessFactor;
-          `)
+      const color=co._BaseColor||co._TintColor||co._Color
+      const data={albedo:fl._AlbedoScale??1,smoothness:fl._SmoothnessScale??1,
+        metal:fl._MetallicScale??fl._MetalScale??1,ssr:fl._EnableSSR===1,
+        tint:Array.isArray(color)?{r:color[0],g:color[1],b:color[2]}:color}
+      const [map,normal]=await Promise.all([tex(def?.map,true),tex(def?.normal,false)])
+      let slot=slotOf(name),m
+      if(isMuseumScene){
+        const prop=!/int_museum/i.test(name)
+        if(prop){
+          // A metal trim preset on every prop obliterates fabric and paint.
+          slot='prop'
+          data.metalness=.35
+          data.roughness=.66
+          data.smoothness*=.66
+        }
+        if(/carpet/i.test(name)){
+          data.metalness=0
+          data.roughness=.94
+          data.smoothness=.15
+        }
+        m=packedMaterial(slot,data,map,normal)
+        if(/carpet/i.test(name)){
+          // Retain the original weave and border, tint only the muted field.
+          const compile=m.onBeforeCompile
+          m.customProgramCacheKey=()=>'museum-rug'
+          m.onBeforeCompile=shader=>{
+            compile(shader)
+            shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`
+              #include <map_fragment>
+              float yarn=dot(diffuseColor.rgb,vec3(.213,.715,.072));
+              float edge=smoothstep(.12,.35,yarn);
+              diffuseColor.rgb=mix(vec3(.22,.026,.043)*(.54+6.8*yarn),vec3(1.1,.70,.30)*yarn,edge);
+            `)
+          }
+        }
+        if(/cabinet_03b/i.test(name))m.color.setRGB(.52,.55,.79)
+        if(/decopainting/i.test(name)&&map){
+          m.emissiveMap=map
+          m.emissive.setRGB(.38,.33,.30)
+        }
+      }else{
+        // Keep the arena on its existing direct PBR path.
+        const rough={stone:.36,cool:.85,warm:.86,wood:.55,ceiling:.63,panels:.48,trim:.31,roof:.52,sign:.54,glass:.1}
+        m=mat(({stone:0x99afbd,cool:0xabc1db,warm:0xccaa94})[slot]??0xffffff,0,rough[slot]??.62)
+        if(data.tint)m.color.setRGB(data.tint.r,data.tint.g,data.tint.b)
+        m.color.multiplyScalar(data.albedo)
+        if(slot==='glass'){m.transparent=true;m.opacity=.18;m.depthWrite=false}
+        m.map=map
+        m.normalMap=normal
+        m.normalScale.setScalar(slot==='trim' ? .94 : .8)
+        m.customProgramCacheKey=()=>'srd-pbr'
+        m.onBeforeCompile=shader=>{
+          shader.uniforms.smoothGain={value:data.smoothness*.5}
+          shader.fragmentShader='uniform float smoothGain;\n'+shader.fragmentShader
+            .replace('#include <roughnessmap_fragment>',`
+              float roughnessFactor=roughness;
+              #ifdef USE_NORMALMAP
+                float polish=texture2D(normalMap,vNormalMapUv).a;
+                roughnessFactor=mix(roughness,clamp(1.-polish*smoothGain,.18,.98),.72);
+              #endif
+            `).replace('#include <metalnessmap_fragment>','float metalnessFactor=0.;diffuseColor.a=1.;')
         }
       }
-      // gallery mist injection (shared uniforms in scene.userData.roomUniforms)
-      const uniforms=window.__scene?.userData?.roomUniforms
-      if(uniforms){
-        const compile=m.onBeforeCompile
-        const key=m.customProgramCacheKey()
-        m.customProgramCacheKey=()=>key+'-gallery'
-        m.onBeforeCompile=function(shader,renderer){
-          compile.call(this,shader,renderer)
-          Object.assign(shader.uniforms,uniforms)
-          shader.vertexShader='varying float roomHeight;\n'+shader.vertexShader.replace(
-            '#include <worldpos_vertex>','#include <worldpos_vertex>\n roomHeight=(modelMatrix*vec4(transformed,1.)).y;')
-          shader.fragmentShader=`varying float roomHeight;
-            uniform vec4 distanceMist, verticalMist;
-            uniform vec2 mistHeight, surfaceScale;
-            uniform vec3 upperMist, lowerMist;
-          `+shader.fragmentShader.replace('#include <fog_fragment>',`
-            #ifdef USE_FOG
-              if(distanceMist.w<.5){
-                #include <fog_fragment>
-              }else{
-                float a=clamp((vFogDepth-distanceMist.x)/distanceMist.y,0.,1.);
-                float b=clamp((vFogDepth-verticalMist.x)/verticalMist.y,0.,1.);
-                float h=clamp((roomHeight-mistHeight.x)/mistHeight.y,0.,1.);
-                float opticalDepth=distanceMist.z*a;
-                float heightDepth=verticalMist.z*h*b;
-                gl_FragColor.rgb=mix(gl_FragColor.rgb,upperMist,1.-exp(-opticalDepth*opticalDepth));
-                gl_FragColor.rgb=mix(gl_FragColor.rgb,lowerMist,1.-exp(-heightDepth*heightDepth));
-              }
-            #endif
-          `)
-          if(m.isMeshStandardMaterial)shader.fragmentShader=shader.fragmentShader.replace(
-            '#include <transmission_fragment>',
-            'totalDiffuse*=surfaceScale.x;totalSpecular*=surfaceScale.y;\n#include <transmission_fragment>')
-        }
-      }
+      m.name=name
       m.userData.slot=slot
       m.userData.def=def
-      return m
-    })()
-    matCache.set(name,promise)
-    return promise
+      return finish(m)
+    })
   }
 
   async function loadPart(part){
     const buf=await (await get(part.mesh)).arrayBuffer()
     const {root,meshes}=buildModel(buf)
     for(const mesh of meshes){
+      if(part.collider){mesh.visible=false;continue}
       mesh.receiveShadow=true
-      mesh.castShadow=!part.collider
-      const names=mesh.userData.materialNames
-      const slots=slotsForMesh(mesh.name)
-      const mats=[mesh.material].flat()
-      // stem fallback: scenes like m305 use deterministic naming — the material is
-      // "M_"+mesh stem with the lod digit dropped (bleachers_01_Lod0 -> M_Chap01_BD_M305_bleachers_01_Lod)
-      const stemKey=(()=>{
-        const base=mesh.name.replace(/_?lod\d*$/i,'')
-        const cand='m_'+base
-        return Object.keys(config.materials||{}).find(k=>k.toLowerCase()===cand.toLowerCase())
-          ||Object.keys(config.materials||{}).find(k=>k.toLowerCase().includes(base.toLowerCase().replace(/^chap01_/,'')))
-      })()
-      const built=await Promise.all(mats.map((_,i)=>{
-        const realName=names[i]||(slots&&slots[i]?materialKeyFor(slots[i]):null)||stemKey
-        return realName?materialFor(realName):null
+      mesh.castShadow=true
+      const slots=isMuseumScene?slotsForMesh(mesh.name):null
+      const base=mesh.name.replace(/_?lod\d*$/i,'').toLowerCase()
+      const keys=Object.keys(config.materials||{})
+      const stemKey=keys.find(k=>k.toLowerCase()==='m_'+base)||
+        (!isMuseumScene&&keys.find(k=>k.toLowerCase().includes(base.replace(/^chap01_/,''))))
+      const mats=await Promise.all([mesh.material].flat().map(async (fallback,i)=>{
+        const bound=part.mats?.[i]||mesh.userData.materialNames[i]
+        if(bound&&config.materials?.[bound])return materialFor(bound)
+        const slot=slots?.[i]
+        if(isMuseumScene){
+          if(slot==='glass')return accent('window')
+          if(slot==='gold'||slot==='bronze')return accent(slot)
+          if(/decopainting/i.test(base)&&mesh.geometry.groups.length>1&&i===0)return accent('gold')
+          if(/museum_railing_01a/i.test(base))return accent(i===1?'rope':'gold')
+          if(/museum_railing_01b/i.test(base))return accent('gold')
+          if(/cabinet_03b/i.test(base)&&i===1)return accent('caseGlass')
+        }
+        if(isMuseumScene){
+          // These two display pieces have no complete base material in the
+          // current layout. Do not treat a terrain snow overlay as base paint.
+          if(base.endsWith('_grab_02')&&/_snow$/i.test(part.mat))return accent('bronze')
+          if(!part.mat&&!stemKey){
+            if(base.endsWith('_artillery_01'))return accent('patina')
+            if(/_(drawer_02|desk_02|bookshelf_0[45]|cabinet_07)$/.test(base))return accent(i===0?'oak':'bronze')
+          }
+        }
+        const key=(slot&&materialKeyFor(slot))||part.mat||stemKey
+        if(key)return materialFor(key)
+        // An unbound prop is safer left hidden than painted with a random atlas.
+        fallback.visible=false
+        return fallback
       }))
-      for(let i=0;i<mats.length;i++){
-        if(built[i])mats[i]=built[i]
-        else mats[i].visible=false
-      }
       mesh.material=mats.length>1?mats:mats[0]
-      if(part.collider)mesh.visible=false
+      const stairSlot=base.endsWith('lobby_01a')?1:base.endsWith('lobby_02_railing')?3:
+        /lobby_(01b|02a)$/.test(base)?0:null
+      if(isMuseumScene&&stairSlot!==null){
+        const stone=await materialFor(materialKeyFor('stone'))
+        const stairs=await Promise.all(['tread','riser','skirting'].map(id=>
+          unique('@'+id,()=>finish(stairMaterial(stone,id)))))
+        splitStairs(mesh,mats,...stairs,stairSlot)
+      }
     }
     return {root,meshes}
   }
@@ -441,36 +434,137 @@ async function dressRoom(group,matFor,furniture,extras=false){
   }))
 }
 
+// Place the optional projector layer on the existing SRD cases. No second
+// set of furniture, ground planes or colliders is created by this pass.
+async function illuminateMuseum(group,scene,slides,warn){
+  const uniforms=scene.userData.roomUniforms
+  const fixtures=new T.Group(),screens=new T.Group()
+  fixtures.name='MuseumLighting'
+  screens.name='MuseumProjectors'
+  scene.add(fixtures,screens)
+  const trim=environmentMaterial(mat(0xcb9853,.54,.34),uniforms)
+  const enamel=environmentMaterial(mat(0x17243c,.2,.48),uniforms)
+  const lamp=environmentMaterial(scene.userData.lampMaterial,uniforms)
+  const shadows=[]
+  const batches=new Map()
+  function box(parent,material,x,y,z,w,h,d,yaw=0){
+    const g=new T.BoxGeometry(w,h,d)
+    g.rotateY(yaw)
+    g.translate(x,y,z)
+    if(!batches.has(parent))batches.set(parent,new Map())
+    const parts=batches.get(parent)
+    if(!parts.has(material))parts.set(material,[])
+    parts.get(material).push(g)
+  }
+  const cases=[]
+  for(const prop of group.children){
+    const id=prop.userData.layoutAsset
+    if(/chair_04b/.test(id)){
+      const bounds=new T.Box3().setFromObject(prop)
+      const size=bounds.getSize(new T.Vector3()),center=bounds.getCenter(new T.Vector3())
+      const g=new T.PlaneGeometry(size.x+.69,size.z+.64)
+      g.rotateX(-Math.PI/2)
+      g.translate(center.x,bounds.min.y+.016,center.z)
+      shadows.push(g)
+    }
+    if(/cabinet_03b$/.test(id)&&Math.abs(prop.position.x)<4){
+      cases.push(new T.Box3().setFromObject(prop))
+    }
+    if(/decopainting/.test(id)&&Math.abs(prop.position.x)<11&&prop.position.y<5){
+      const {x,y,z}=prop.position,angle=prop.rotation.y
+      const size=new T.Box3().setFromObject(prop).getSize(new T.Vector3())
+      const w=Math.max(size.x,size.z)*.62
+      const height=y+size.y*.5+.15
+      box(fixtures,enamel,x+.105*Math.sin(angle),height,z+.105*Math.cos(angle),w+.09,.075,.19,angle)
+      box(fixtures,lamp,x+.202*Math.sin(angle),height-.026,z+.202*Math.cos(angle),w,.031,.046,angle)
+    }
+  }
+  if(shadows.length){
+    const shadow=new T.Mesh(mergeGeometries(shadows),new T.ShaderMaterial({
+      transparent:true,depthWrite:false,
+      vertexShader:'varying vec2 p;void main(){p=uv*2.-1.;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+      fragmentShader:'varying vec2 p;void main(){vec2 d=max(abs(p)-vec2(.05,.53),0.);gl_FragColor=vec4(.005,.003,.016,.58*exp(-dot(d,d)*7.));}'
+    }))
+    fixtures.add(shadow)
+    for(const g of shadows)g.dispose()
+  }
+  const clusters=[]
+  for(const bounds of cases.sort((a,b)=>a.min.z-b.min.z)){
+    const last=clusters.at(-1)
+    if(last&&bounds.min.z<last.max.z+.08)last.union(bounds)
+    else clusters.push(bounds)
+  }
+  const textures=new T.TextureLoader()
+  async function panel(url,x,y,z,yaw,width,span){
+    if(!url)return
+    try{
+      const map=await textures.loadAsync(url)
+      map.colorSpace=T.SRGBColorSpace
+      map.anisotropy=4
+      const height=width*map.image.height/map.image.width
+      const frame=(m,w,h,d,offset,dy=0)=>box(screens,m,
+        x+Math.sin(yaw)*offset,y+dy,z+Math.cos(yaw)*offset,w,h,d,yaw)
+      frame(enamel,span,3.22,.08,-.044,.16)
+      for(const s of [-1,1]){
+        const dx=s*(span*.5-.04)
+        box(screens,trim,x+dx*Math.cos(yaw),y+.16,z-dx*Math.sin(yaw),.037,3.24,.04,yaw)
+      }
+      frame(enamel,width+.34,height+.34,.092,.035)
+      frame(trim,width+.236,height+.236,.036,.089)
+      frame(enamel,width+.164,height+.164,.027,.119)
+      frame(trim,width+.04,height+.04,.018,.141)
+      frame(trim,width*.19,.077,.02,.14,-height*.5-.264)
+      const image=new T.Mesh(new T.PlaneGeometry(width,height),
+        environmentMaterial(new T.MeshBasicMaterial({map}),uniforms))
+      image.rotation.y=yaw
+      image.position.set(x+.154*Math.sin(yaw),y,z+.154*Math.cos(yaw))
+      screens.add(image)
+    }catch(e){warn('展柜投影读取失败 '+url.split('/').at(-1))}
+  }
+  const pending=[]
+  for(const [i,bounds] of clusters.entries()){
+    const {x,z}=bounds.getCenter(new T.Vector3())
+    const {x:w,z:d}=bounds.getSize(new T.Vector3())
+    const low=bounds.min.y,high=bounds.max.y
+    if(w<3||d<6)continue
+    for(const sign of [-1,1]){
+      const end=z+sign*d*.5,side=x+sign*w*.5
+      box(fixtures,lamp,x,high-.57,end,2.47,.043,.07)
+      box(fixtures,lamp,side,high-.57,z,.07,.043,4.62)
+      for(const y of [low+.24,low+1.27,high-.12]){
+        box(fixtures,trim,x,y,end,w+.018,.034,.028)
+        box(fixtures,trim,side,y,z,.028,.034,d+.018)
+      }
+      const index=i*2+Number(sign>0)
+      pending.push(panel(slides['art'+index],x,low+2.74,end,sign>0?0:Math.PI,3.1,w))
+      pending.push(panel(slides['art'+(4+index)],side,low+2.74,z,sign*Math.PI/2,5.58,d))
+    }
+  }
+  await Promise.all(pending)
+  for(const [parent,parts] of batches)for(const [material,geometry] of parts){
+    parent.add(new T.Mesh(mergeGeometries(geometry),material))
+    for(const g of geometry)g.dispose()
+  }
+  if(screens.children.length){
+    const toggle=document.getElementById('projector')
+    document.getElementById('projectorRow').style.display='flex'
+    toggle.onchange=()=>{screens.visible=toggle.checked}
+    toggle.onchange()
+  }
+}
+
 // Layout-driven instance rendering: authoritative placements from design data.
 // Each unique asset is converted once (mesh blob -> template), instances clone the
 // template sharing geometry/materials, then apply world transform from the layout.
 export async function loadSrdLayoutInstances(layout,config,scene,warn,collision){
-  const {loadPart,materialFor}=createSrdSceneLoader(config,warn)
+  const {loadPart}=createSrdSceneLoader(config,warn,scene)
+  const museum=museumScene(config)
   const group=new T.Group()
   group.name='srd_layout'
   const templates=new Map()
   await Promise.all(Object.entries(layout.assets).map(async([stem,a])=>{
     try{
-      const t=await loadPart({name:stem,mesh:a.mesh,collider:/collider/i.test(stem)})
-      // server-verified material binding: apply the matched material to every visible
-      // submesh — fbx containers carry no slot names, so the client fallback chain
-      // (slot table/stem guessing) is unreliable for props.
-      if(a.mats||a.mat){
-        // authentic per-slot bindings (mats array, ordered by submesh) take priority;
-        // single-material fill is the fallback for stem-matched assets
-        const slotMats=a.mats?await Promise.all(a.mats.map(n=>n?materialFor(n).catch(()=>null):null)):null
-        const fill=a.mat?await materialFor(a.mat):null
-        t.root.traverse(o=>{
-          if(!o.isMesh)return
-          const mats=[o.material].flat()
-          o.material=mats.map((x,i)=>{
-            if(slotMats&&slotMats[i])return slotMats[i]
-            if(slotMats&&a.mats[i]==='')return x // unresolved authentic slot stays as-is
-            return x.visible===false?(fill||slotMats?.find(Boolean)||x):x
-          })
-          if(o.material.length===1)o.material=o.material[0]
-        })
-      }
+      const t=await loadPart({...a,name:stem,collider:/collider/i.test(stem)})
       templates.set(stem,t)
     }catch(e){warn('布局资产失败 '+stem+' '+e.message)}
   }))
@@ -481,7 +575,10 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
     if(!t)continue
     const clone=t.root.clone(true)
     clone.position.fromArray(inst.pos)
-    if(inst.rotY)clone.rotation.y=T.MathUtils.degToRad(inst.rotY)
+    // Museum design poses are in Unity space. The converted architecture
+    // and airwall vertices already have their X axis mirrored.
+    if(museum)clone.position.x*=-1
+    if(inst.rotY)clone.rotation.y=T.MathUtils.degToRad(inst.rotY)*(museum?-1:1)
     if(inst.rotX)clone.rotation.x=T.MathUtils.degToRad(inst.rotX)
     if(inst.scale)clone.scale.fromArray(inst.scale)
     clone.userData.layoutAsset=inst.a
@@ -501,9 +598,8 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
         o.visible=true
         try{
           const tree=bakeCollision(o)
-          // airwalls are game-flow fences that block open-looking space; skip them so
-          // walking follows visible geometry (experiment: concrete+visual ground suffice)
-          if(/airwall/i.test(clone.userData.layoutAsset)){/* not baked */}
+          // Museum airwalls follow the display cases. Arena fences remain disabled.
+          if(/airwall/i.test(clone.userData.layoutAsset)){if(museum)collision.walls.add(tree)}
           else if(/camera/i.test(clone.userData.layoutAsset))collision.camera.add(tree)
           else collision.trees.add(tree)
         }catch(e){}
@@ -519,12 +615,13 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
       try{collision.trees.add(bakeCollision(o))}catch(e){}
     })
   }
+  if(museum)await illuminateMuseum(group,scene,config.exhibitArt||{},warn)
   return {group,count}
 }
 
 // Streaming world loader mirroring world.js semantics, consuming service scene manifests.
 export async function loadSrdWorld(config,scene,warn,report,collision,renderer){
-  const {loadPart}=createSrdSceneLoader(config,warn)
+  const {loadPart}=createSrdSceneLoader(config,warn,scene)
   // shared atmosphere uniforms + base environment (same as gallery export path)
   scene.userData.roomUniforms={
     distanceMist:{value:new T.Vector4(0,1,0,0)},verticalMist:{value:new T.Vector4(0,1,0,0)},
@@ -650,35 +747,13 @@ export async function loadSrdWorld(config,scene,warn,report,collision,renderer){
       })
     }
   }
-  // marble floor reflection — museum-specific hand-tuned plane
-  const isMuseum=chunks.some(c=>c.key.startsWith('Lobby'))
-  if(isMuseum&&!scene.getObjectByName('MarbleReflection')){
-    const reflect=new Reflector(new T.PlaneGeometry(34.8,84),{
-      textureWidth:640,textureHeight:360,multisample:0,clipBias:.001
-    })
-    reflect.rotation.x=-Math.PI/2
-    reflect.position.set(0,.675,2.5)
-    reflect.material.transparent=true
-    reflect.material.depthWrite=false
-    reflect.name='MarbleReflection'
-    reflect.material.uniforms.reflectivity={value:.28}
-    reflect.material.fragmentShader='uniform float reflectivity;\n'+reflect.material.fragmentShader.replace(
-      'vec4( blendOverlay( base.rgb, color ), 1.0 )','vec4( min(base.rgb,vec3(1.3)), reflectivity*mix(.46,1.,smoothstep(1.,8.,vUv.w)) )')
-      .replace('vec4 base = texture2DProj( tDiffuse, vUv );',`
-        vec2 projected=vUv.xy/vUv.w;
-        vec2 blur=vec2(.001,.0025)*clamp(vUv.w*.24,.6,2.5);
-        vec4 base=texture2D(tDiffuse,projected)*.36;
-        base+=.16*(texture2D(tDiffuse,projected+blur)+texture2D(tDiffuse,projected-blur)
-            +texture2D(tDiffuse,projected+vec2(blur.x,-blur.y))
-            +texture2D(tDiffuse,projected+vec2(-blur.x,blur.y)));
-      `)
-    scene.add(reflect)
-  }
+  const museum=museumScene(config)
+  if(museum&&!scene.getObjectByName('MarbleReflection'))installReflection(scene)
   // authoritative layout instances replace prefix-enumerated parts when present
   let layoutInfo=null
   if(config.layout?.instances){
     layoutInfo=await loadSrdLayoutInstances(config.layout,config,scene,warn,collision)
     report(config.name+' · 布局实例 '+layoutInfo.count,1,1,0)
   }
-  return {chunks,loaded,update,spawn,layoutInfo}
+  return {chunks,loaded,update,spawn,layoutInfo,museum}
 }

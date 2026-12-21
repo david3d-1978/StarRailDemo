@@ -45,6 +45,9 @@ console.log('Thin wall, slide, step, edge, slope, camera and spawn checks passed
 // Temporary two-cell test, no edits to the user's scene files or configuration.
 const root=await mkdtemp(join(tmpdir(),'scene-test-'))
 process.env.SCENE_CONFIG=join(root,'test.json')
+process.env.CHARACTER_CONFIG=join(root,'character.json')
+delete process.env.CHARACTER_DIR
+await writeFile(process.env.CHARACTER_CONFIG,'null')
 process.env.PORT='0'
 globalThis.FileReader=class {
   async readAsArrayBuffer(blob){this.result=await blob.arrayBuffer();this.onloadend()}

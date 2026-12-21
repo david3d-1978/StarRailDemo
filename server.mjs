@@ -2,9 +2,26 @@ import {createServer} from 'node:http'
 import {createReadStream} from 'node:fs'
 import {readFile} from 'node:fs/promises'
 import {pipeline} from 'node:stream/promises'
-import {extname} from 'node:path'
+import {extname,resolve,relative,sep} from 'node:path'
 import {configuration,indexDirectory,checkedPath,animationData} from './resources.mjs'
 import {sceneIndex} from './scene-index.mjs'
+import {museumProfile} from './museum.mjs'
+import {environmentProfiles} from './env-profile.mjs'
+
+// Optional exhibition slides are separate from the SRD layout and PBR maps.
+// Publish only known PNGs inside the local scene directory.
+const artBase=resolve('data/scene')
+async function museumArt(config){
+  const slides=Object.entries(museumProfile().surfaces).filter(([k])=>k.startsWith('art'))
+  const files=await Promise.all(slides.map(async ([id,{map}])=>{
+    if(!config.root)return null
+    try{
+      const file=await checkedPath(artBase,{path:resolve(config.root,map)})
+      return [id,'/art/'+relative(artBase,file).split(sep).join('/')]
+    }catch{return null}
+  }))
+  return Object.fromEntries(files.filter(Boolean))
+}
 
 const mime={'.js':'text/javascript','.html':'text/html; charset=utf-8','.json':'application/json','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp'}
 const pages=new Set(['index.html','main.js','loader.js','animation.js','pose.js','toon.js','movement.js','camera.js','character.json','porter.glb'])
@@ -19,7 +36,7 @@ pages.add('srd-scene.js')
 pages.add('test-srd.html')
 let catalog,world
 export let animCache=new Map()
-const server=createServer(async(req,res)=>{
+export const server=createServer(async(req,res)=>{
   const host=req.headers.host
   if(!['127.0.0.1','localhost'].some(h=>host===h+':'+req.socket.localPort) ||
     (req.headers.origin && req.headers.origin!=='http://'+host) ||
@@ -41,27 +58,31 @@ const server=createServer(async(req,res)=>{
       const config=await sceneConfiguration()
       if(config?.source==='service'){
         const sceneId=new URL(req.url,'http://x').searchParams.get('scene')||config.sceneId||'museum'
-        const upstream=await fetch('http://127.0.0.1:5290/srd/scene/'+sceneId,{signal:AbortSignal.timeout(300000)}).catch(()=>null)
-        if(!upstream)return res.writeHead(502).end('数据服务未启动')
+        if(!/^[a-z0-9_-]+$/i.test(sceneId))return res.writeHead(400).end('场景标识无效')
+        const request=kind=>fetch('http://127.0.0.1:5290/srd/'+kind+'/'+sceneId,{signal:AbortSignal.timeout(300000)}).catch(()=>null)
+        const [upstream,lay]=await Promise.all([request('scene'),request('layout')])
+        if(!upstream?.ok)return res.writeHead(upstream?.status||502).end('无法读取场景清单 '+sceneId)
         const manifest=await upstream.json()
-        if(manifest && sceneId){
-          const lay=await fetch('http://127.0.0.1:5290/srd/layout/'+sceneId,{signal:AbortSignal.timeout(300000)}).catch(()=>null)
-          if(lay&&lay.ok){
-            manifest.layout=await lay.json()
-            // layout materials merge into the scene material dict so stem matching finds them
-            if(manifest.layout.materials)manifest.materials={...manifest.layout.materials,...(manifest.materials||{})}
+        manifest.sceneId=sceneId
+        if(lay?.ok){
+          const layout=await lay.json()
+          if(layout.scene&&layout.scene!==sceneId)throw Error('场景与布局不匹配')
+          if(layout.instances?.length&&layout.assets){
+            const {materials,...placements}=layout
+            manifest.layout=placements
+            manifest.materials={...manifest.materials,...materials}
           }
         }
-        if(manifest && config.environmentRoot){
-          const {environmentProfiles}=await import('./env-profile.mjs')
-          manifest.lighting=await environmentProfiles(config.environmentRoot).catch(()=>null)
+        if(sceneId==='museum'){
+          manifest.lighting=await environmentProfiles(config.environmentRoot)
+          manifest.exhibitArt=await museumArt(config)
           manifest.icon=config.icon
-          manifest.yaw=config.yaw??0
         }
+        manifest.yaw=manifest.yaw??config.yaw??0
         return res.end(JSON.stringify(manifest))
       }
-      catalog=config?await indexDirectory(config):null
-      return res.end(JSON.stringify(catalog?.manifest??null))
+      world=await sceneIndex()
+      return res.end(JSON.stringify(world?.manifest??null))
     }
     if(path.startsWith('map/')){
       const item=world?.files.get(path.slice(4))
@@ -90,11 +111,9 @@ const server=createServer(async(req,res)=>{
     }
     if(path.startsWith('art/')){
       // exhibit paintings + projector photos served from the museum export (static art assets)
-      const {resolve:nresolve}=await import('node:path')
-      const base=nresolve('data/scene')
-      const file=nresolve(base,path.slice(4))
-      if(!file.startsWith(base))return res.writeHead(403).end()
+      if(!path.endsWith('.png'))return res.writeHead(403).end()
       try{
+        const file=await checkedPath(artBase,{path:resolve(artBase,decodeURIComponent(path.slice(4)))})
         type('.png')
         return await pipeline(createReadStream(file),res)
       }catch(e){return res.writeHead(404).end()}

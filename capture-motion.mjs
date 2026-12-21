@@ -7,13 +7,14 @@ import {chromium} from 'playwright'
 import assert from 'node:assert/strict'
 process.env.PORT='0'
 const museum=process.argv.includes('--museum')
+const service=process.argv.includes('--srd')
 if(!museum)process.env.SCENE_CONFIG='none'
 const {server}=await import('./server.mjs')
 const browser=await chromium.launch({channel:'chrome'})
 await mkdir('data/checks',{recursive:true})
 const fps=30
 const encoder=spawn('ffmpeg',['-loglevel','error','-y','-f','image2pipe','-framerate',String(fps),'-c:v','mjpeg','-i','pipe:0',
-  '-c:v','libx264','-pix_fmt','yuv420p','-crf','17','-preset','fast','-movflags','+faststart',museum?'data/checks/museum.mp4':'data/checks/movement.mp4'],
+  '-c:v','libx264','-pix_fmt','yuv420p','-crf','17','-preset','fast','-movflags','+faststart',museum?(service?'data/checks/srd-museum.mp4':'data/checks/museum.mp4'):'data/checks/movement.mp4'],
   {windowsHide:true,stdio:['pipe','ignore','inherit']})
 const finished=once(encoder,'close')
 try{
@@ -30,8 +31,9 @@ try{
       return {jpeg:data.split(',')[1],state:document.getElementById('stats').dataset.state}
     }
   })
-  await page.goto('http://127.0.0.1:'+server.address().port)
+  await page.goto('http://127.0.0.1:'+server.address().port+(museum?'/?scene=museum':'/'))
   await page.locator('#stats[data-ready=true]').waitFor()
+  if(service&&museum)assert(await page.evaluate(()=>window.__scene.getObjectByName('srd_layout')?.children.length>0))
   await page.evaluate(async()=>{
     document.getElementById('reset').click()
     await new Promise(resolve=>requestAnimationFrame(t=>{window.manualFrame=t;resolve()}))

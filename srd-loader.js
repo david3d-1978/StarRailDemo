@@ -74,7 +74,11 @@ export async function loadSrdCharacter(config,warn){
     for(let i=0;i<mats.length;i++){
       const name=names[i]
       if(!name){mats[i].visible=false;continue}
-      const def=matDefs[name]
+      // The service exposes single- and double-sided variants separately.
+      // Use the configured toon variant for both when they share the same map.
+      const variant=Array.isArray(spec)&&spec.find(n=>n===name.replace(/_S$/,'_D')&&
+        matDefs[n]?.toon&&matDefs[n].map?.url===matDefs[name]?.map?.url)
+      const def=matDefs[variant||name]
       if(!def)continue
       const m=mats[i]
       m.name=name
@@ -156,12 +160,16 @@ export async function loadSrdCharacter(config,warn){
   // pivot scaling identical to loader.js
   const model=new T.Group(),pivot=new T.Group()
   model.add(pivot);pivot.add(root)
-  const box=new T.Box3().setFromObject(pivot,true),height=box.max.y-box.min.y
+  pivot.updateMatrixWorld(true)
+  const box=new T.Box3()
+  pivot.traverseVisible(o=>{if(o.isMesh)box.expandByObject(o,true)})
+  const height=box.max.y-box.min.y
   if(!(height>0&&Number.isFinite(height)))throw Error('模型没有可见几何体')
   const scale=(config.height||1.6)/height
   pivot.scale.setScalar(scale)
   pivot.position.copy(box.getCenter(new T.Vector3())).multiplyScalar(-scale)
   pivot.position.y=-box.min.y*scale
+  model.userData.visibleHeight=height*scale
 
   return {model,title:config.displayName||'srd',library,choose}
 }

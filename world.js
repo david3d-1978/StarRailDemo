@@ -55,8 +55,9 @@ function dispose(group){
 
 export async function loadWorld(scene,warn,report,renderer){
   const q=new URLSearchParams(location.search).get('scene')
-  const config=await (await request('/api/scene'+(q?'?scene='+q:''))).json()
+  const config=await (await request('/api/scene'+(q?'?scene='+encodeURIComponent(q):''))).json()
   if(!config)return null
+  for(const message of config.lighting?.warnings||[])warn(message)
   if(config.format==='srd/1'&&config.type==='scene'){
     const collision=new CollisionWorld()
     const srd=await loadSrdWorld(config,scene,warn,report,collision,renderer)
@@ -85,29 +86,17 @@ export async function loadWorld(scene,warn,report,renderer){
       if(!fixed){console.warn("place fail at",srd.spawn.x,srd.spawn.y,srd.spawn.z,e.message);throw e}
       collision.place(srd.spawn)
     }
-    // bake collision from collider-part meshes in loaded chunks
-    async function bakeChunk(c){
-      if(c._baked)return
-      c._baked=true
-      const entry=srd.loaded.get(c)
-      if(!entry)return
-      const colliders=[]
-      entry.group.traverse(o=>{if(o.userData?.colliderMesh)colliders.push(o)})
-      // fallback: meshes of collider parts were flagged invisible in loader; mark them via names
-      if(!colliders.length)entry.group.traverse(o=>{if(o.isMesh&&!o.visible)o.userData.colliderMesh=true})
-    }
     return {
       spawn:srd.spawn??new T.Vector3().fromArray(config.spawn),
       yaw:T.MathUtils.degToRad(config.yaw??0),
       collision,
       update:srd.update,
       // museum-only dressing (atmosphere/SSR/reflector) gates on actual museum content
-      museum:(config.parts||[]).some(p=>/int_museum/.test(p.name||''))||!!config.layout&&new URLSearchParams(location.search).get('scene')==='museum',
+      museum:srd.museum,
       icon:config.icon,
       profiles:config.lighting?.profiles,
     }
   }
-  for(const message of config.lighting?.warnings||[])warn(message)
   const collision=new CollisionWorld()
   const room=config.surfaces?gallery(config,scene,renderer,request):null
   const spawn=new T.Vector3().fromArray(config.spawn)

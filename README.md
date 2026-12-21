@@ -10,7 +10,15 @@ npm start
 
 打开 [本地 Demo](http://127.0.0.1:5190/)。默认显示原创角色与测试站台。仓库只包含示例生成器，不含游戏资源、机器配置或截图。下文的博物馆和角色实测需要自行配置本地数据。版本记录见 [开发日志](开发日志.md)。
 
-## 博物馆实测
+## SrData 服务模式
+
+先按 [数据服务文档](dataservice/API.md) 启动 5290 服务，再以 `npm start` 启动网页服务。两个本机配置分别选择 `"source": "service"`。在 `scene.local.json` 中用 `sceneId` 选择默认场景，URL 参数优先。
+
+- [博物馆](http://127.0.0.1:5190/?scene=museum) 使用后端布局、网格和材质。网页服务从本地 `environmentRoot` 补充 V2 光照，从 `root` 下的 `texture/effecttextures` 读取可选的投影画作。目录示例见下文。关闭「展柜投影」可以看到玻璃柜里的展品。缺少画作时自动显示玻璃柜。
+- [搏击竞技场](http://127.0.0.1:5190/?scene=m305) 保留直接 PBR 渲染。博物馆的坐标适配、墙体碰撞策略、展柜、辉光与地板反射都只对博物馆启用。
+- 服务模式下运行 `node test-srd-scenes.mjs`，对照 5290 布局检查浏览器中的实例、网格请求、材质回退、角色比例、展柜碰撞及两场景隔离。运行 `node capture-motion.mjs --museum --srd` 输出 `data/checks/srd-museum.mp4`。录像使用固定时间步长，需要 Chrome 和 FFmpeg。
+
+## 本地文件模式的博物馆实测
 
 本机 `scene.local.json` 中的 profile 为 museum，root 为 `./data/scene/export_stt_museum/assets/asbres/stages/originalrespos/chapter01/_dependencies`。出生点 [4.3, 1, -6.5]，朝向 yaw 0，加载范围 range 34。落地后 Y 为 0.67。进入后按 W 向展厅深处走，按 S 可经过门洞前往入口大厅。H 隐藏检查面板。
 

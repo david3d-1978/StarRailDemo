@@ -166,6 +166,7 @@ function smoothHull(geometry){
 }
 
 function color(value,fallback){
+  if(Array.isArray(value))return new T.Color().fromArray(value).convertSRGBToLinear()
   return value ? new T.Color(value.r,value.g,value.b).convertSRGBToLinear() : new T.Color(fallback)
 }
 const uniform=value=>({value})
@@ -207,10 +208,11 @@ export function characterShader(model,meshes,renderer,scene,sun){
   }
   for(const row of meshes){
     const [mesh,base]=row
-    if(![base].flat().every(m=>m.userData.toon))continue
-    const pass=ink=>Array.isArray(base)?base.map(m=>make(m,ink)):make(base,ink)
+    const visible=[base].flat().filter(m=>m.visible)
+    if(!visible.length||!visible.every(m=>m.userData.toon))continue
+    const pass=ink=>Array.isArray(base)?base.map(m=>m.visible?make(m,ink):m):make(base,ink)
     row[2]=pass(false)
-    if([base].flat().some(m=>m.userData.toon.kind==='hair'))mesh.layers.enable(4)
+    if(visible.some(m=>m.userData.toon.kind==='hair'))mesh.layers.enable(4)
     smoothHull(mesh.geometry)
     const shell=mesh.isSkinnedMesh?new T.SkinnedMesh(mesh.geometry,pass(true)):new T.Mesh(mesh.geometry,pass(true))
     if(mesh.isSkinnedMesh)shell.bind(mesh.skeleton,mesh.bindMatrix)

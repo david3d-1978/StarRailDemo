@@ -9,7 +9,7 @@ const mat=(color,metalness=0,roughness=.6)=>new T.MeshStandardMaterial({color,me
 
 // Shared by existing and subsequently streamed rooms. Retain the stock fog
 // path for hand-tuned presets and the original material program cache key.
-function environmentMaterial(m,uniforms){
+export function environmentMaterial(m,uniforms){
   const compile=m.onBeforeCompile
   const key=m.customProgramCacheKey()
   m.customProgramCacheKey=()=>key+'-gallery'
@@ -46,7 +46,7 @@ function environmentMaterial(m,uniforms){
 }
 
 // The exported alpha planes contain material data, not transparency.
-function packedMaterial(id,data,map,normalMap){
+export function packedMaterial(id,data,map,normalMap){
   const m=mat(0xffffff,0,.73)
   m.map=map
   m.normalMap=normalMap
@@ -61,14 +61,14 @@ function packedMaterial(id,data,map,normalMap){
     stone:[0,.36],cool:[0,.85],warm:[0,.86],wood:[.1,.55],ceiling:[.08,.63],
     panels:[.6,.48],trim:[.93,.31],roof:[.68,.52],sign:[.61,.54]
   })[id]||[.72,.55]
-  m.roughness=rough
+  m.roughness=data.roughness??rough
   m.customProgramCacheKey=()=>id
   m.onBeforeCompile=shader=>{
     if(id==='stone')shader.defines.MARBLE=1
     shader.vertexShader='varying vec3 hallPos;\n'+shader.vertexShader.replace('#include <begin_vertex>',
       '#include <begin_vertex>\n hallPos=(modelMatrix*vec4(position,1.)).xyz;')
     shader.uniforms.smoothGain={value:data.smoothness}
-    shader.uniforms.metalGain={value:metal*data.metal}
+    shader.uniforms.metalGain={value:(data.metalness??metal)*data.metal}
     shader.fragmentShader='uniform float smoothGain, metalGain; varying vec3 hallPos;\n'+shader.fragmentShader
       .replace('#include <roughnessmap_fragment>',`
         float roughnessFactor = roughness;
@@ -78,7 +78,7 @@ function packedMaterial(id,data,map,normalMap){
         #endif
       `)
       .replace('#include <metalnessmap_fragment>',`
-        float metalnessFactor=sampledDiffuseColor.a*metalGain;
+        float metalnessFactor=diffuseColor.a*metalGain;
         diffuseColor.a=1.;
       `)
       .replace('#include <opaque_fragment>',`
@@ -119,10 +119,16 @@ function packedMaterial(id,data,map,normalMap){
 
 // Both lobby meshes combine wall panels and stairs in slot 0. Classify
 // complete triangles by flight width, rise and run, including the return flights.
-function splitStairs(mesh,wall,tread,riser,skirting){
+export function splitStairs(mesh,wall,tread,riser,skirting,slot=0){
+  // SRD stores indexed multi-material meshes. Expand before assigning UVs so
+  // adjacent risers, treads and wall panels never share a modified vertex.
+  if(mesh.geometry.index)mesh.geometry=mesh.geometry.toNonIndexed()
   const g=mesh.geometry,{position:p,uv}=g.attributes
+  const palette=[wall].flat()
+  const {start:first,count}=g.groups.find(q=>q.materialIndex===slot)??{start:0,count:p.count}
+  const other=g.groups.filter(q=>q.materialIndex!==slot)
   const batches=[[],[],[],[]],box=new T.Box3(),point=new T.Vector3(),size=new T.Vector3(),center=new T.Vector3()
-  for(let i=0;i<p.count;i+=3){
+  for(let i=first;i<first+count;i+=3){
     box.makeEmpty()
     for(let j=i;j<i+3;j++)box.expandByPoint(point.fromBufferAttribute(p,j))
     box.getSize(size)
@@ -148,14 +154,22 @@ function splitStairs(mesh,wall,tread,riser,skirting){
       uv.setXY(j,(side?point.z:point.x)/2,t&&uphill<0?1-v:v)
     }
   }
-  g.setIndex(batches.flat())
+  const ids=batches.flat()
   g.clearGroups()
   let start=0
-  batches.forEach((ids,i)=>{g.addGroup(start,ids.length,i);start+=ids.length})
-  mesh.material=[wall,tread,riser,skirting]
+  batches.forEach((batch,i)=>{
+    if(batch.length)g.addGroup(start,batch.length,i===0?slot:palette.length+i-1)
+    start+=batch.length
+  })
+  for(const q of other){
+    g.addGroup(ids.length,q.count,q.materialIndex)
+    for(let j=0;j<q.count;j++)ids.push(q.start+j)
+  }
+  g.setIndex(ids)
+  mesh.material=[...palette,tread,riser,skirting]
 }
 
-function stairMaterial(stone,id){
+export function stairMaterial(stone,id){
   const top=id==='tread',base=id==='skirting'
   const m=mat(top?0xb6c0d2:base?0x837b84:0x8793ac,.08,top ? .42 : .58)
   m.map=stone.map
@@ -333,7 +347,7 @@ function carpets(group,root,material){
   })
 }
 
-function installReflection(scene){
+export function installReflection(scene){
   // A single reduced-resolution pass for the continuous marble floor.
   const reflect=new Reflector(new T.PlaneGeometry(34.8,84),{
     textureWidth:640,textureHeight:360,multisample:0,clipBias:.001

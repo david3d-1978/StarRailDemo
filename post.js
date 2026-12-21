@@ -174,8 +174,8 @@ export function museumPost(renderer,reflector){
     fragmentShader,vertexShader,depthTest:false,depthWrite:false,
     uniforms:Object.fromEntries(Object.entries(values).map(([name,value])=>[name,{value}]))
   })
-  const ssr=material(trace,{pixel,up,proj:null,eyeY:0,bias:0,probe:1,useSSR:true,usePlane:true,
-    source:source.texture,depths:source.depthTexture,mirror:reflector?reflector.getRenderTarget().texture:null,useSSR:!!reflector,usePlane:!!reflector})
+  const ssr=material(trace,{pixel,up,proj:null,eyeY:0,bias:0,probe:1,useSSR:true,usePlane:!!reflector,
+    source:source.texture,depths:source.depthTexture,mirror:reflector?reflector.getRenderTarget().texture:null})
   const down=material(reduce,{inputMap:null,stepUV:new T.Vector2(),extract:false,ev:1})
   const finish=material(composite,{pixel,source:source.texture,reflections:reflection.texture,
     ...Object.fromEntries(pyramid.map((rt,i)=>['bloom'+i,rt.texture])),
@@ -205,7 +205,7 @@ export function museumPost(renderer,reflector){
       u.bias.value=bias
       u.probe.value=f.SSRProbeAdd??1
       u.useSSR.value=mode!=='planar'
-      u.usePlane.value=mode!=='ssr'
+      u.usePlane.value=!!reflector&&mode!=='ssr'
       draw(ssr,reflection)
     }
     if(strength>0){
