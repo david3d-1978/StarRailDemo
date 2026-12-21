@@ -5,6 +5,11 @@ import {loadCharacter} from './loader.js'
 import {characterShader} from './toon.js'
 import {loadWorld} from './world.js'
 import {museumLighting,arenaLighting} from './atmosphere.js'
+// Cover the HUD as well as the canvas, including while the scene is loading.
+document.addEventListener('contextmenu',e=>e.preventDefault())
+document.addEventListener('keydown',e=>{
+ if((e.ctrlKey||e.metaKey)&&e.code==='KeyA')e.preventDefault()
+})
 const $=id=>document.getElementById(id)
 $('refresh').onclick=()=>location.reload()
 const warnings=new Set()
@@ -62,6 +67,8 @@ async function init(){
    if(scene.fog?.density===.032)scene.fog=null
    scene.add(sun.target)
  }
+ // From the upper landing the far side of the arena is over 160 m away.
+ if(world?.arena){cam.far=320;cam.updateProjectionMatrix()}
  const atmosphere=world?.museum?museumLighting(r,scene,sun,world.icon,world.profiles):
    world?.arena?arenaLighting(r,scene,sun,world.profiles?.find(p=>p.id==='m305')):null
  const {model,title,library,choose}=await loadCharacter($('model'),warn)
@@ -201,6 +208,7 @@ async function init(){
  r.setAnimationLoop(t=>{
  const dt=Math.min(.05,Math.max(0,(t-last)/1000));last=t
  if(!paused){
+   if(world?.arena)scene.userData.arenaSeconds=(scene.userData.arenaSeconds??0)+dt
    direction.set(keys.has('KeyD')-keys.has('KeyA'),0,keys.has('KeyS')-keys.has('KeyW')).normalize().applyAxisAngle(up,camera.yaw)
    const riding=lift?.riding
    player.update(dt,riding?{direction:zero,run:false}:{direction,turn,run,preview:preview||(manual&&clips.walk)})

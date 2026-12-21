@@ -58,14 +58,17 @@
 
 ## m305 布局与夜间渲染
 
-- 布局缓存使用 `manifest_layout_m305_v5.json`，保留旧文件。材质贴图引用增加了 `name`、`property`、`scale` 和 `offset`。CAB 映射缓存按规范化前缀生成稳定的文件名，服务重启后可复用。
-- `/srd/layout/m305` 的 `lift` 单独记录升降台的 `mesh`、`mat`、`container` 和停靠结构名称 `landing`。前端从静态实例中找出两个停靠点，只移动 Lift_03_c。新增的 `bindingEvidence` 字典记录从其他 prefab 核实的材质槽，`meshPathId` 以字符串保存以避免丢失 64 位精度。核对方法见 [M305.md](M305.md)。
-- 解析时过滤雪层、遮蔽代理和图案遮罩，避免它们覆盖基础贴图。优先选用同名 LOD 图集，保留能匹配渲染器的逐槽引用。网页端按图集 UV 处理合并模型，石铺地面优先使用逐槽材质。铁网和灯具的 Special 贴图分别提供 Alpha 镂空和 R 通道发光。
+- 布局缓存使用 `manifest_layout_m305_v7.json`，保留旧文件。材质贴图引用增加了 `name`、`property`、`scale` 和 `offset`。CAB 映射缓存按规范化前缀生成稳定的文件名，服务重启后可复用。
+- `/srd/layout/m305` 的 `lift` 单独记录升降台的 `mesh`、`mat`、`container` 和停靠结构名称 `landing`。前端从静态实例中找出两个停靠点，只移动 Lift_03_c。新增的 `bindingEvidence` 字典记录从原 prefab 核实的材质槽，`meshPathId` 以字符串保存以避免丢失 64 位精度。核对方法见 [M305.md](M305.md)。
+- 解析时过滤雪层、遮蔽代理和图案遮罩，避免它们覆盖基础贴图。优先使用每个 prefab 子节点上的原始材质顺序。网页端按图集 UV 处理合并模型，石铺地面优先使用逐槽材质。铁网和灯具的 Special 贴图分别提供 Alpha 镂空和 R 通道发光。
 - m305 同样将实例 X 坐标和绕 Y、Z 的角度取反，按 YXZ 顺序应用旋转。网页服务附加探索模式的夜间 V2 配置。前端不会使用展厅的反射平面或展柜灯光。
-- 未绑定材质的建筑、箱子等采用局部替代材质。屏幕的 `map` 是关屏画面，显示画面使用 `secondtex` 和 `thirdtex`。可通过 `node test-srd-scenes.mjs` 查看有本地补充材质或完全不可见的非碰撞资产数。
+- 本机 v7 的 94 种可见资产均已核实原 prefab 绑定。屏幕的 `map` 是关屏画面，显示画面使用 `secondtex` 和 `thirdtex`。可通过 `node test-srd-scenes.mjs` 查看有本地补充材质或完全不可见的非碰撞资产数。
 
-### m305 v5 的引用证据
+### m305 v7 的引用证据
 
-- 新增资产的 `source` 为 `prefab` 或 `bounds`。前者按布局路径找到原 prefab，后者通过所有实例的边界校验复用同族模型。两类都优先使用 mesh 二进制里逐节点的 `submeshes[].material`。原有合并模型可用 `childSlots[节点名]` 单独描述屏幕等子材质。
+- 可见资产的 `source` 为 `prefab` 或 `bounds`。前者按布局路径找到原 prefab，后者通过所有实例的边界校验复用同族模型。两类都优先使用 mesh 二进制里逐节点的 `submeshes[].material`。原有合并模型可用 `childSlots[节点名]` 单独描述屏幕等子材质。
 - `bindingEvidence[stem]` 保存请求路径、实际路径、来源、候选边界误差（米）和渲染节点列表。每项 `renderers[]` 提供节点路径、模型容器、Mesh 名、字符串形式的 PathID、是否经完整表找回以及原始槽顺序。`materialSource=family` 表示同系列图集替代。`stats.unresolvedReasons` 按名称记录跳过原因，`stats.skipped` 统计跳过的实例数。
-- 当精简索引缺少外部网格时，后端可按 64 位 Mesh PathID 查找与 IndexPath 同目录的 `sr_full.map`，也可用 `SrData:FullMapPath` 指定位置。读取到候选后还要在已配置的 block 目录核对 CAB、类型和对象编号。缺表时跳过该实例，已解析的布局仍然可用。新增数据后需让服务重新生成 v5 清单缓存。
+- 当精简索引缺少外部网格时，后端可按 64 位 Mesh PathID 查找与 IndexPath 同目录的 `sr_full.map`，也可用 `SrData:FullMapPath` 指定位置。读取到候选后还要在已配置的 block 目录核对 CAB、类型和对象编号。缺表时跳过该实例，已解析的布局仍然可用。新增数据后需让服务重新生成 v7 清单缓存。
+
+- `bindingEvidence[stem].fromBundle` 表示通过同目录资源包中的完整容器键补齐 prefab。`renderers[].fullMap` 表示单个网格通过完整表找回。`stats.bindingErrors` 记录有 FBX 但无法完整解析 prefab 的原因。`cabmap_v2_*` 按序列化文件的实际容器键建表，旧缓存保留。
+- 单渲染器资产保留 `mats`。多渲染器资产按各自 mesh 的子网格材质名绘制。`assets[stem].sharedCollider` 指向已核实共用同一网格的碰撞体，前端另行确认变换重合后才复用碰撞树。

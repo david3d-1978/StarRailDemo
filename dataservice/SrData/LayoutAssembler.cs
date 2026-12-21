@@ -47,7 +47,9 @@ public sealed class LayoutAssembler
                 bounds = new[] { Axis(center,"X"), Axis(center,"Y"), Axis(center,"Z"),
                     Axis(size,"X"), Axis(size,"Y"), Axis(size,"Z") };
             }
-            var assetPath = ap.GetString()!;
+            var assetPath = ap.GetString()!.Replace('\\','/').TrimStart('/');
+            if (assetPath.StartsWith("assets/asbres/", StringComparison.OrdinalIgnoreCase))
+                assetPath = assetPath["assets/asbres/".Length..];
             result.Add(new Placement
             {
                 assetPath = assetPath, bounds = bounds,

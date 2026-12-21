@@ -22,6 +22,7 @@ var index = new SrdIndex(indexPath);
 var loader = new BundleLoader(game, blocksDir, fallbackDir);
 var assembler = new CharacterAssembler(index, loader, game);
 var sceneAssembler = new SceneAssembler(index, loader, game);
+var catalog = new SceneCatalog(cfg["LayoutDir"] ?? Path.Combine(AppContext.BaseDirectory, "layout"));
 
 // in-flight/stats
 var stats = new ConcurrentDictionary<string, long>();
@@ -66,8 +67,8 @@ app.MapGet("/srd/blob/{hash}", (string hash) =>
 // CAB hash -> container path reverse map: material containers report their archive
 // identity (CAB-xxx) once loaded, which is the key externals use to reference them.
 // Built lazily per path-prefix, cached on disk so the scan cost is one-time.
-var cabMapCache = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
-string CabMapPath(string prefix) => Path.Combine(cacheDir, "cabmap_" +
+var cabMapCache = new ConcurrentDictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+string CabMapPath(string prefix) => Path.Combine(cacheDir, "cabmap_v2_" +
     Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(prefix.ToLowerInvariant())))[..16] + ".json");
 
 // ensure the CAB reverse map for a container path prefix is built (disk-cached after first scan)
@@ -90,12 +91,18 @@ void EnsureCabMap(string prefix)
         AssetsManager am2;
         try { am2 = loader.Load(bl.Select(b => (b.block, b.offset))); }
         catch { continue; }
-        var names = am2.assetsFileList.Select(f2 => f2.fullName ?? f2.fileName ?? "").ToList();
-        for (int i = 0; i < Math.Min(names.Count, bl.Count); i++)
+        // Load orders chunks by offset. Pair the CAB with the container
+        // in that serialized file, never with an input list position.
+        var requested = bl.Select(e => e.container).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in am2.assetsFileList)
         {
-            var m3 = System.Text.RegularExpressions.Regex.Match(names[i], @"CAB-([0-9a-f]{32})");
-            if (m3.Success) map2[m3.Groups[1].Value] = bl[i].container;
+            var hash = System.Text.RegularExpressions.Regex.Match(file.fileName ?? "", @"CAB-([0-9a-f]{32})");
+            if (!hash.Success) continue;
+            var key = file.Objects.OfType<AssetBundle>().SelectMany(b => b.m_Container)
+                .Select(c => c.Key).FirstOrDefault(requested.Contains);
+            if (key != null) map2[hash.Groups[1].Value] = key.ToLowerInvariant();
         }
+        am2.Clear();
     }
     cabMapCache[prefix] = map2;
     Directory.CreateDirectory(Path.GetDirectoryName(cacheFile)!);
@@ -123,27 +130,8 @@ app.MapGet("/srd/debug/cabmap", (string prefix) =>
             cabMapCache[prefix] = new Dictionary<string, string>(disk, StringComparer.OrdinalIgnoreCase);
             return Results.Json(new { entries = disk.Count, cached = true, fromDisk = true });
         }
-        var entries = index.Prefix(prefix).Select(e => (e.block, e.offset, e.container)).Distinct().ToList();
-        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        // batch-load: harvest each serialized file's archive identity from its fullName tail
-        foreach (var batch in entries.GroupBy(e => e.block).SelectMany(g => g.Chunk(80)))
-        {
-            var batchList = batch.ToList();
-            if (batchList.Count == 0) continue;
-            AssetsManager am;
-            try { am = loader.Load(batchList.Select(b => (b.block, b.offset))); }
-            catch { continue; }
-            var names = am.assetsFileList.Select(f2 => f2.fullName ?? f2.fileName ?? "").ToList();
-            for (int i = 0; i < Math.Min(names.Count, batchList.Count); i++)
-            {
-                var m2 = System.Text.RegularExpressions.Regex.Match(names[i], @"CAB-([0-9a-f]{32})");
-                if (m2.Success) map[m2.Groups[1].Value] = batchList[i].container;
-            }
-        }
-        cabMapCache[prefix] = map;
-        Directory.CreateDirectory(Path.GetDirectoryName(cacheFile)!);
-        File.WriteAllText(cacheFile, System.Text.Json.JsonSerializer.Serialize(map));
-        return Results.Json(new { entries = map.Count, cached = false });
+        EnsureCabMap(prefix);
+        return Results.Json(new { entries = cabMapCache[prefix].Count, cached = false });
     }
     catch (Exception ex) { return Results.Json(new { error = ex.Message }); }
 });
@@ -848,33 +836,56 @@ object AssembleScene(
 app.MapGet("/srd/layout/{id}", (string id) =>
 {
     var sw = System.Diagnostics.Stopwatch.StartNew();
+    if (!SceneCatalog.Valid(id)) return Results.BadRequest();
     var arena = id == "m305";
-    var cacheFile = Path.Combine(cacheDir, "manifest_layout_" + id + (arena ? "_v5" : "") + ".json");
+    var modern = id != "museum";
+    var def = catalog.Lookup(id);
+    var blocks = catalog.Blocks(id);
+    if (def == null) return Results.NotFound();
+    var version = modern ? "_v8_" + SceneCatalog.Revision(def,blocks) : "";
+    var cacheFile = Path.Combine(cacheDir, "manifest_layout_" + id + version + ".json");
     if (File.Exists(cacheFile))
         return Results.Text(File.ReadAllText(cacheFile), "application/json");
     try
     {
-        var layoutDir = Path.Combine(cfg["LayoutDir"] ?? Path.Combine(AppContext.BaseDirectory, "layout"), id, "blocks");
-        if (!Directory.Exists(layoutDir))
-            return Results.Json(new { error = "no layout dir " + layoutDir }, statusCode: 404);
         var la = new LayoutAssembler(index, loader, game);
-        var placements = new List<LayoutAssembler.Placement>();
-        foreach (var f in Directory.GetFiles(layoutDir, "*_BlockData.json"))
+        var placements = blocks.SelectMany(LayoutAssembler.ParseBlock).ToList();
+        var chapter = SceneCatalog.Chapter(def,placements);
+        var preview = blocks.Length == 0 ? def.module : null;
+        var fullMap = cfg["FullMapPath"] ?? Path.Combine(Path.GetDirectoryName(indexPath)!, "sr_full.map");
+        var pipeline = new LayoutPipeline(index,loader,la,EnsureCabMap,CabLookup,fullMap);
+        if (modern) placements = pipeline.Resolve(placements,chapter,preview);
+        else
         {
-            if (f.Contains("_BAT_", StringComparison.OrdinalIgnoreCase)) continue; // battle-arena dup blocks
-            placements.AddRange(LayoutAssembler.ParseBlock(f));
+            // Preserve the legacy exhibition's hand-authored display slots.
+            foreach (var p in placements.DistinctBy(p=>p.stem))
+            {
+                var model = la.ResolveModelContainer(p.stem,chapter);
+                if (model != null) pipeline.models[p.stem] = model;
+                else pipeline.missing[p.stem] = "No model";
+            }
         }
         if (placements.Count == 0)
-            return Results.Json(new { error = "no placements" }, statusCode: 404);
-
-        // unique assets -> model containers
-        var byStem = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); // stem -> container
-        var unresolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var p in placements)
+            return Results.Json(new { error = "No placement data or indexed module" }, statusCode: 404);
+        var byStem = pipeline.models;
+        var unresolvedReasons = pipeline.missing;
+        var unresolved = unresolvedReasons.Keys;
+        var bindingErrors = pipeline.errors;
+        var assetsOut = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        var meshBlobs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var preload = new List<string>();
+        var convErrors = new Dictionary<string, string>();
+        var neededMatContainers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var bindingEvidence = new Dictionary<string, object>();
+        var matDir = LayoutPipeline.Dependencies(chapter) + "material/";
+        var prefabDirP = LayoutPipeline.Folder(chapter) + "prefab/";
+        foreach (var (stem,result) in pipeline.prefabs)
         {
-            if (byStem.ContainsKey(p.stem) || unresolved.Contains(p.stem)) continue;
-            var c = la.ResolveModelContainer(p.stem);
-            if (c != null) byStem[p.stem] = c; else unresolved.Add(p.stem);
+            var url = "/srd/blob/" + StoreBlob(result.bytes);
+            assetsOut[stem] = new { mesh = url, result.container, result.source, result.mats };
+            bindingEvidence[stem] = result.evidence;
+            neededMatContainers.UnionWith(result.materials);
+            preload.Add(url);
         }
 
         // load all model containers into one shared manager
@@ -885,11 +896,6 @@ app.MapGet("/srd/layout/{id}", (string id) =>
         var shared = sceneAssembler.LoadShared(modelBundles);
 
         // convert one mesh per unique stem; mesh blobs dedupe by container
-        var texDummy = new Dictionary<string, int>();
-        var assetsOut = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-        var meshBlobs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); // container -> url
-        var preload = new List<string>();
-        var convErrors = new Dictionary<string, string>();
         foreach (var kv in byStem)
         {
             var stem = kv.Key;
@@ -911,31 +917,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
             assetsOut[stem] = new { mesh = url, container };
         }
 
-        var neededMatContainers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var bindingEvidence = new Dictionary<string, object>();
-        var unresolvedReasons = new Dictionary<string, string>();
-        var matDir = "assets/asbres/stages/originalrespos/chapter01/_dependencies/material/";
-        if (arena && unresolved.Count > 0)
-        {
-            var fullMap = cfg["FullMapPath"] ?? Path.Combine(Path.GetDirectoryName(indexPath)!, "sr_full.map");
-            var resolver = new PrefabResolver(index, loader, CabLookup, fullMap);
-            foreach (var stem in unresolved.ToArray())
-            {
-                try
-                {
-                    EnsureCabMap(matDir);
-                    EnsureCabMap("assets/asbres/stages/originalrespos/chapter01/_dependencies/model/");
-                    var result = resolver.Resolve(stem, placements.Where(p => p.stem == stem).ToArray());
-                    var url = "/srd/blob/" + StoreBlob(result.bytes);
-                    assetsOut[stem] = new { mesh = url, result.container, result.source };
-                    bindingEvidence[stem] = result.evidence;
-                    neededMatContainers.UnionWith(result.materials);
-                    preload.Add(url);
-                    unresolved.Remove(stem);
-                }
-                catch (Exception ex) { unresolvedReasons[stem] = ex.Message; }
-            }
-        }
+        pipeline.LinkColliders(assetsOut,meshBlobs,bindingEvidence);
 
         // The two elevator placements are landings. Keep the moving lift
         // separate so it isn't counted as another static layout instance.
@@ -978,7 +960,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
 
         // material assembly: stem-match material containers per unique asset, then
         // load their texture containers so serialization embeds real texture blobs.
-        var texDir = "assets/asbres/stages/originalrespos/chapter01/_dependencies/texture/";
+        var texDir = LayoutPipeline.Dependencies(chapter) + "texture/";
         var allMats = index.Prefix(matDir).Select(e => e.container).ToList();
         string CoreOf(string stem)
         {
@@ -1061,17 +1043,16 @@ app.MapGet("/srd/layout/{id}", (string id) =>
             }
             if (best != null) { stemMatContainer[stem] = best; neededMatContainers.Add(best); }
         }
+
         // authentic prefab binding pass: for assets whose prefab container exists, resolve
         // material references through the externals CAB chain — the game's real per-slot
         // bindings, replacing the naming-convention guess wherever available.
         var stemMats = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         var childSlots = new Dictionary<string, Dictionary<string, string[]>>();
-        var prefabDirP = "assets/asbres/stages/originalrespos/chapter01/prefab/";
         try { EnsureCabMap(matDir); } catch { }
         foreach (var stem in byStem.Keys)
         {
-            // The mine cart track subassembly instantiates this exact mesh.
-            // Resolve its renderer through the FBX reference, not a name similarity.
+            // Older installations can still use the same mesh from the mine cart track.
             var nestedBox = arena && stem == "chap01_prop_minebox_03_lod0";
             var pc = nestedBox
                 ? "assets/asbres/stages/originalrespos/interactiveprop/chapter01/chap01_gameplayprop_minetramcar_01/chap01_gameplayprop_minetramcar_track_split_three_01_lod0.prefab"
@@ -1182,6 +1163,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
             // through the same externals CAB chain — scan, resolve via the texture map,
             // and load them into the shared manager so texture PPtrs resolve for real.
             try { EnsureCabMap(texDir); } catch { }
+            foreach (var ch in pipeline.chapters) EnsureCabMap(LayoutPipeline.Dependencies(ch) + "texture/");
             var preAm = sceneAssembler.LoadShared(matBundles);
             var texNeeded = new HashSet<(string block, long offset)>();
             foreach (var mf in preAm.assetsFileList)
@@ -1255,7 +1237,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                     var h = TexBlob(tname);
                     if (h == null) continue;
                     var key2 = te.Key.ToLowerInvariant();
-                    if (arena)
+                    if (modern)
                     {
                         var slot = key2.Contains("albedo") || key2 is "_maintex" or "_basemap" ? "map"
                             : key2.Contains("normal") ? "normal" : key2.TrimStart('_');
@@ -1323,6 +1305,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
             format = "srd/1",
             type = "layout",
             scene = id,
+            chapter, mirrored = true, layoutSource = preview == null ? "blocks" : "module",
             materials = layMats,
             assets = assetsOut,
             instances,
@@ -1333,7 +1316,11 @@ app.MapGet("/srd/layout/{id}", (string id) =>
             {
                 placements = placements.Count,
                 uniqueAssets = assetsOut.Count,
-                unresolvedReasons,
+                resolvedPrefabs = pipeline.prefabs.Count,
+                colliderReferences = pipeline.colliders.Count,
+                missingMaps = layMats.Where(m => m.Value is Dictionary<string,object> entry && !entry.ContainsKey("map"))
+                    .Select(m=>m.Key).ToArray(),
+                unresolvedReasons, bindingErrors,
                 unresolved = unresolved.Count,
                 convertErrors = convErrors.Count,
                 skipped,
@@ -1355,6 +1342,12 @@ app.MapGet("/srd/layout/{id}", (string id) =>
 // copy vendored layout jsons next to the executable on build; see csproj LayoutContent
 app.MapGet("/srd/scene/{id}", (string id) =>
 {
+    if (!SceneCatalog.Valid(id)) return Results.BadRequest();
+    if (id != "m305")
+    {
+        var scene = catalog.Lookup(id);
+        return scene == null ? Results.NotFound() : Results.Json(catalog.Scene(id,scene));
+    }
     var sceneCache = Path.Combine(cacheDir, "manifest_scene_" + id + ".json");
     if (File.Exists(sceneCache))
     {

@@ -22,7 +22,6 @@ export class FollowCamera{
     this.hit=new T.Vector3()
     this.drag=null
     canvas.style.touchAction='none'
-    canvas.oncontextmenu=e=>e.preventDefault()
     canvas.onpointerdown=e=>{
       canvas.setPointerCapture(e.pointerId)
       this.drag=e.pointerId

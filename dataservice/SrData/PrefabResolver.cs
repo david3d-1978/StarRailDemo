@@ -5,21 +5,27 @@ using Q = System.Numerics.Quaternion;
 
 namespace SrData;
 
-// Only invoked for placements with no directly resolvable FBX. A prefab may be
-// a group of differently transformed renderers, each with its own slot order.
-public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<string,string> lookup, string fullMap)
+// A prefab may be a group of differently transformed renderers, each with its own slot order.
+public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<string,string> lookup, string fullMap,
+    IReadOnlyDictionary<string,(string block,long offset)> companions)
 {
     const string Chapter = "assets/asbres/stages/originalrespos/chapter01/";
     const string Rock = "chap01_arch_under_rock_19_lod0";
     const string Whistle = "chap01_prop_bridgewhistle_01a_lod0";
-    public record Result(string container, string source, byte[] bytes, List<string> materials, object evidence);
+    record Binding(string node, string model, bool fullMap, string mesh, string meshPathId, List<string> slots);
+    public record Result(string container, string source, byte[] bytes, List<string> materials, List<string> mats, object evidence);
+
+    static bool Proxy(string name) => name.EndsWith("_SC",StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("_AO",StringComparison.OrdinalIgnoreCase);
 
     public Result Resolve(string stem, LayoutAssembler.Placement[] placements)
     {
         var requested = "assets/asbres/" + placements[0].assetPath.ToLowerInvariant();
         var path = requested;
         var source = "prefab";
-        if (!index.TryGet(path, out var block, out var offset))
+        bool fromBundle = companions.TryGetValue(path, out var location);
+        var (block,offset) = location;
+        if (!fromBundle && !index.TryGet(path, out block, out offset))
         {
             // These names differ across the layout and local resource versions.
             // Require a full world-bounds match at *every* placement before reuse.
@@ -46,6 +52,7 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
         var recovered = new Dictionary<int,string>();
         foreach (var filter in prefabFile.Objects.OfType<MeshFilter>())
         {
+            if (filter.m_GameObject.TryGet(out var owner) && Proxy(owner.m_Name)) continue;
             var ptr = filter.m_Mesh;
             if (ptr.m_FileID == 0 || recovered.ContainsKey(ptr.m_FileID)) continue;
             var hash = Regex.Match(refs[ptr.m_FileID-1].pathName, @"CAB-([0-9a-f]{32})").Groups[1].Value;
@@ -72,13 +79,13 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
         var am = items.Count == 1 ? pre : loader.Load(items);
         var root = Root(am, prefabFile.fileName);
         var materials = new List<string>();
-        var renderers = new List<object>();
+        var renderers = new List<Binding>();
         var slotsByPath = new Dictionary<string,string[]>();
         float? error = null;
         bool rockFallback = stem == Rock && source == "bounds";
         void Visit(GameObject go, string node)
         {
-            if (go.m_MeshRenderer != null && !node.EndsWith("_SC",StringComparison.OrdinalIgnoreCase))
+            if (go.m_MeshRenderer != null && !Proxy(node))
             {
                 var ptr = go.m_MeshFilter.m_Mesh;
                 var model = Reference(ptr.m_FileID);
@@ -106,7 +113,7 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
                     materials.Add(mc);
                 }
                 slotsByPath.Add(node, slots.ToArray());
-                renderers.Add(new { node, model, fullMap = recovered.ContainsKey(ptr.m_FileID), mesh = mesh.m_Name, meshPathId = ptr.m_PathID.ToString(), slots });
+                renderers.Add(new Binding(node, model, recovered.ContainsKey(ptr.m_FileID), mesh.m_Name, ptr.m_PathID.ToString(), slots));
             }
             foreach (var child in go.m_Transform.m_Children)
             {
@@ -122,7 +129,7 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
             uvs = Enumerable.Range(0, 8).ToDictionary(i => $"UV{i}", i => (true, 0)),
             texs = new Dictionary<string,int>()
         });
-        conv.MeshList.RemoveAll(m => m.Path.EndsWith("_SC",StringComparison.OrdinalIgnoreCase));
+        conv.MeshList.RemoveAll(m => Proxy(m.Path));
         if (renderers.Count == 0 || conv.MeshList.Count != renderers.Count)
             throw new InvalidDataException("Incomplete renderer group");
         foreach (var m in conv.MeshList)
@@ -137,9 +144,36 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
         conv.RootFrame.LocalPosition = Vector3.Zero;
         conv.RootFrame.LocalRotation = new Quaternion(0,0,0,1);
         conv.RootFrame.LocalScale = Vector3.One;
-        return new Result(path, source, Serializers.SerializeModel(conv), materials,
-            new { requested, resolved = path, source, maxBoundsError = error,
+        // Retain the existing single-renderer evidence fields for mine boxes.
+        var single = renderers.Count == 1 ? renderers[0] : null;
+        return new Result(path, source, Serializers.SerializeModel(conv), materials, single?.slots,
+            new { requested, resolved = path, source, fromBundle, maxBoundsError = error,
+                prefab = path, node = single?.node, meshPathId = single?.meshPathId, slots = single?.slots,
                 materialSource = rockFallback ? "family" : "renderer", renderers });
+    }
+
+    // A physics-only prefab has no MeshRenderer. Accept a shared collider
+    // only if the named prefab's preload list resolves to one actual Mesh.
+    public (string model,string meshPathId) ColliderMesh(string path)
+    {
+        if (!companions.TryGetValue(path, out var loc) && !index.TryGet(path, out loc.block, out loc.offset))
+            throw new InvalidDataException("Collider prefab unavailable");
+        var pre = loader.Load(new[] { loc });
+        var bundle = pre.assetsFileList.SelectMany(f => f.Objects).OfType<AssetBundle>()
+            .Single(b => b.m_Container.Any(c => c.Key == path));
+        var info = bundle.m_Container.Single(c => c.Key == path).Value;
+        var ptr = bundle.m_PreloadTable.Skip(info.preloadIndex).Take(info.preloadSize)
+            .Single(p => p.m_FileID > 0);
+        var ext = bundle.assetsFile.m_Externals[ptr.m_FileID-1];
+        var model = lookup(Regex.Match(ext.pathName, @"CAB-([0-9a-f]{32})").Groups[1].Value);
+        if (model == null || !index.TryGet(model, out var block, out var offset))
+            throw new InvalidDataException("Collider mesh unavailable");
+        var combined = loader.Load(new[] { loc, (block,offset) });
+        var loaded = combined.assetsFileList.Single(f => f.fileName == bundle.assetsFile.fileName)
+            .Objects.OfType<AssetBundle>().Single(b => b.m_PathID == bundle.m_PathID);
+        var meshRef = loaded.m_PreloadTable.Single(p => p.m_FileID == ptr.m_FileID && p.m_PathID == ptr.m_PathID);
+        if (!meshRef.TryGet<Mesh>(out var mesh)) throw new InvalidDataException("Invalid collider mesh reference");
+        return (model, mesh.m_PathID.ToString());
     }
 
     static float BoundsError(Mesh mesh, LayoutAssembler.Placement[] placements)

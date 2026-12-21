@@ -1,0 +1,5 @@
+{
+  "hotel": { "name": "歌德宾馆 · 大堂", "module": "chap01_int_hotel_01_lobby", "group": "hotel" },
+  "hotel-corridor": { "name": "歌德宾馆 · 走廊", "module": "chap01_int_hotel_01_corridor", "group": "hotel" },
+  "hotel-room": { "name": "歌德宾馆 · 客房", "module": "chap01_int_hotel_01_room", "group": "hotel" }
+}

@@ -32,6 +32,42 @@ public sealed class BundleLoader
         throw new FileNotFoundException("block not found: " + hash);
     }
 
+    // An object map omits prefabs with no exported component types. Use the
+    // indexed neighbours to locate their blocks, then read Unity's actual
+    // container keys. Offsets are valid only for the block that supplied them.
+    public Dictionary<string,(string block,long offset)> FindPrefabs(
+        SrdIndex index, string directory, IEnumerable<string> paths, string module = null)
+    {
+        var missing = paths.Where(p => p.StartsWith(directory, StringComparison.Ordinal)
+            && !index.TryGet(p, out _, out _)).ToHashSet(StringComparer.Ordinal);
+        var result = new Dictionary<string,(string,long)>();
+        var blocks = index.Prefix(directory)
+            .Where(e => e.container.EndsWith(".prefab") && !e.container[directory.Length..].Contains('/'))
+            .GroupBy(e => e.block).OrderByDescending(g => g.Count());
+        foreach (var group in blocks)
+        {
+            if (module == null && missing.Count == 0) break;
+            if (module != null && !group.Any(e => e.container.StartsWith(directory + module))) continue;
+            var am = new AssetsManager { Game = _game, Silent = true };
+            try
+            {
+                am.LoadFiles(new[] { ResolveBlock(group.Key) }, false);
+                foreach (var file in am.assetsFileList)
+                foreach (var bundle in file.Objects.OfType<AssetBundle>())
+                foreach (var entry in bundle.m_Container)
+                {
+                    var key = entry.Key.ToLowerInvariant();
+                    if (missing.Remove(key) || (module != null && key.StartsWith(directory + module)
+                        && key.EndsWith(".prefab") && !index.TryGet(key, out _, out _)))
+                        result.TryAdd(key,(group.Key,file.offset));
+                }
+            }
+            catch (IOException) { /* Other installed blocks may still contain the prefab. */ }
+            finally { am.Clear(); }
+        }
+        return result;
+    }
+
     // Load one or more inner bundles (by offset) from possibly several blocks into one AssetsManager.
     // items: (blockHash, offset). Returns manager with objects parsed.
     public AssetsManager Load(IEnumerable<(string block, long offset)> items)

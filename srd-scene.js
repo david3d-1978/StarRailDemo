@@ -263,8 +263,7 @@ export function createSrdSceneLoader(config,warn,scene){
       m.color.setScalar(f._EmissionScale??1)
       if(!next||f._UseThirdTex===0)return m
       const phase={value:0}
-      const start=performance.now()
-      m.onBeforeRender=()=>{phase.value=(performance.now()-start)/6000+(f._Progress??0)}
+      m.onBeforeRender=()=>{phase.value=(scene.userData.arenaSeconds??0)/6+(f._Progress??0)}
       m.customProgramCacheKey=()=>'arena-trivision'
       m.onBeforeCompile=shader=>{
         Object.assign(shader.uniforms,{
@@ -751,12 +750,13 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
   group.name='srd_layout'
   const templates=new Map()
   await Promise.all(Object.entries(layout.assets).map(async([stem,a])=>{
+    if(a.sharedCollider)return
     try{
       const t=await loadPart({...a,name:stem,collider:/collider/i.test(stem)})
       // These prefabs replace the FBX author's root pose with the layout pose.
       // Applying both offsets displaces Minebox_03 by 8.88 m. Only the root
       // changes, never mesh-local child transforms or the separate lift.
-      if(layout.scene==='m305'&&/^chap01_(?:prop_(?:minebox_0[13]|carton_01|underironplate_02|under_poster_18|understeelframe_01)|bd_under_furnacedome)_lod0$/.test(stem)){
+      if(!a.source&&layout.scene==='m305'&&/^chap01_(?:prop_(?:minebox_0[13]|carton_01|underironplate_02|under_poster_18|understeelframe_01)|bd_under_furnacedome)_lod0$/.test(stem)){
         const authored=t.root.children[0]
         authored.position.setScalar(0)
         authored.quaternion.identity()
@@ -767,7 +767,7 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
   let count=0
   const colliderClones=[]
   for(const inst of layout.instances){
-    const t=templates.get(inst.a)
+    const t=templates.get(layout.assets[inst.a].sharedCollider||inst.a)
     if(!t)continue
     const clone=t.root.clone(true)
     clone.position.fromArray(inst.pos)
@@ -790,6 +790,14 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
   if(collision){
     // authoritative colliders from the layout itself (airwalls/ground concrete)
     for(const clone of colliderClones){
+      // PB has two placements of the same mesh with a 0.000003° rotation
+      // difference. Keep both records but bake only coincident copies once.
+      const shared=layout.assets[clone.userData.layoutAsset].sharedCollider
+      if(shared&&colliderClones.some(other=>other.userData.layoutAsset===shared&&
+        clone.matrixWorld.elements.every((v,i)=>Math.abs(v-other.matrixWorld.elements[i])<1e-6))){
+        clone.userData.sharedCollision=shared
+        continue
+      }
       clone.traverse(o=>{
         if(!o.isMesh)return
         const was=o.visible
