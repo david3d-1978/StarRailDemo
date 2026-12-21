@@ -58,7 +58,7 @@
 
 ## m305 布局与夜间渲染
 
-- 布局缓存使用 `manifest_layout_m305_v9_<签名>.json`，保留旧文件。材质贴图引用增加了 `name`、`property`、`scale` 和 `offset`。CAB 映射缓存按规范化前缀生成稳定的文件名，服务重启后可复用。
+- 布局缓存使用 `manifest_layout_m305_v10_<签名>.json`，保留旧文件。材质贴图引用增加了 `name`、`property`、`scale` 和 `offset`。CAB 映射缓存按规范化前缀生成稳定的文件名，服务重启后可复用。
 - `/srd/layout/m305` 的 `lift` 单独记录升降台的 `mesh`、`mat`、`container` 和停靠结构名称 `landing`。前端从静态实例中找出两个停靠点，只移动 Lift_03_c。新增的 `bindingEvidence` 字典记录从原 prefab 核实的材质槽，`meshPathId` 以字符串保存以避免丢失 64 位精度。核对方法见 [M305.md](M305.md)。
 - 解析时过滤雪层、遮蔽代理和图案遮罩，避免它们覆盖基础贴图。优先使用每个 prefab 子节点上的原始材质顺序。网页端按图集 UV 处理合并模型，石铺地面优先使用逐槽材质。铁网和灯具的 Special 贴图分别提供 Alpha 镂空和 R 通道发光。
 - m305 同样将实例 X 坐标和绕 Y、Z 的角度取反，按 YXZ 顺序应用旋转。网页服务附加探索模式的夜间 V2 配置。前端不会使用展厅的反射平面或展柜灯光。
@@ -73,6 +73,16 @@
 - `bindingEvidence[stem].fromBundle` 表示通过同目录资源包中的完整容器键补齐 prefab。`renderers[].fullMap` 表示单个网格通过完整表找回。`stats.bindingErrors` 记录有 FBX 但无法完整解析 prefab 的原因。`cabmap_v2_*` 按序列化文件的实际容器键建表，旧缓存保留。
 - 单渲染器资产保留 `mats`。多渲染器资产按各自 mesh 的子网格材质名绘制。`assets[stem].sharedCollider` 指向已核实共用同一网格的碰撞体，前端另行确认变换重合后才复用碰撞树。
 
+## 第一章楼层连接
+
+网页网关在请求 <code>/api/scene?scene=chapter01</code> 或 <code>?scene=belobog</code> 时加载 square。单场景入口同样可用。网关读取本机 <code>data/layout/_meta/chapter01_topology.json</code>，将当前地点、节点和有向边放进 scene 清单的 <code>chapter.current / nodes / edges</code>。缺少此文件时保持原单场景模式。
+
+- 13 个原楼层按 floor_scene_mapping 关联。10102004 对应本地 INT_BoxingClub，独立竞技场保留 m305。城市战场使用 BAT_Area_Square_01，廉价客房使用 INT_Orphanage_01_Room。
+- 23 条原始有向边保留 group 和 entity。同一来源楼层的相同 WayPoint 合用一个交互点。没有 WayPoint 世界变换，户外入口采用地标附近可通行的坐标，室内从出生点按碰撞探测短路径。回程存在时使用对应入口附近的落点，否则保留目标场景正常出生点。
+- 另加四组双向接驳，边上设置 connector，地图用虚线区分。行政区广场 ↔ 磐岩镇、行政区广场 ↔ 城市战场、磐岩镇 ↔ 大矿区、搏击俱乐部 ↔ 搏击竞技场。每次只切换一条边，URL 中 from 是来处，goal 是后续目的地。探索记录只保存在当前浏览器。
+- 原有 data/layout/&lt;id&gt;/blocks 优先。七个新增场景可从 scenes.json 的 stage 定位到本机 data/tbg-sparse/Stages/Outputs/Chapter01/Stages/&lt;stage&gt;_StageData/Blocks。它们使用 v11 布局缓存。网页只接收服务解析后的资源引用。
+- 运行 <code>node test-chapter.mjs --graph</code> 可与同目录 MazeFloorConnectivity.json 核对方向和 WayPoint，验证任意两站的连通性。启动两项服务后运行 <code>node test-chapter.mjs</code> 验证网页、键盘过门和换区。另运行 <code>node test-chapter.mjs --paths</code> 检查室外入口的步行路线和磐岩镇折返梯。测试截图保存在 data/checks 下。
+
 ## 通用场景接入
 
 1. 在本地 `data/layout/<id>/` 放置一个 `*_StageData.json`，将独立区域的 `*_BlockData.json` 放在 `blocks/` 子目录。每个独立 Stage 使用一个目录。id 可用字母、数字、下划线和短横线。仅有 blocks 时也可解析实例。当前跳过文件名含 `_BAT_` 的战斗副本和未启用的实例。
@@ -82,7 +92,16 @@
 
 ### 核查方法
 
-- `GET /srd/layout/<id>` 的 layoutSource 为 blocks 或 module。v9 布局缓存签名包含场景配置、分块文件名和内容。布局更新后自动生成新清单，旧缓存仍保留。
+- `GET /srd/layout/<id>` 的 layoutSource 为 blocks 或 module。v10 布局缓存签名包含场景配置、分块文件名和内容。布局更新后自动生成新清单，旧缓存仍保留。
 - 先查看 stats.placements、skipped、convertErrors、bindingErrors 和 resolvedPrefabs。按 bindingEvidence 查每个渲染节点的原始槽位和资源来源。共同目录下的投影材质按真实容器路径识别，避免同名投影子网格覆盖主体。独立 AO 贴花与纯投影网格不当作实体绘制。
 - stats.missingMaps 仅列出没有基础颜色图的材质。当前客房窗及透明玻璃只有反射立方图引用，客户端采用透明材质和当前场景的环境反射近似。
 - `node test-interiors.mjs` 核对四份实际布局、每个节点的贴图请求、V2 照明、出生、键盘移动、复位及区域切换。坐标方向检查包括走廊的 270° 碰撞根变换。`node test-srd-scenes.mjs`、`node test-lift.mjs` 和 `node test-lift.mjs --call` 用于回归原有场景。
+
+### 大场景材质与渲染
+
+- `m201` 和 `undercity` 使用探索区域的 Day 和 Night 两份 V2 配置，排除 BAT。网页清单通过 lighting.profiles 提供可选环境。默认白天，URL 参数 `time=night` 可切换初始环境。
+- `assets[stem].shadowOnly` 标记只参与投影的资源。`stats.shadowOnly` 与 resolvedPrefabs、colliderReferences 分开计数。BC4 单通道贴图的格式标识为 `bc4`，前端兼容旧缓存中的 `raw:26`。
+- 超过 1200 条记录的通用布局启用大场景绘制。重复且数据量较大的资产可带 `lod.mesh` 和 `lod.container`。后端核对原始 LOD2 的材质顺序与体积，客户端还要核对网格数量及局部边界。无可靠远景时保留原模型。
+- 客户端按模型、几何和镜像方向合并实例，每帧筛选可见集。远景网格在距离包围盒超过 28 米时启用，回到 23 米内恢复近景。透明和蒙皮对象单独绘制。碰撞使用独立的布局数据，不随渲染模型切换。
+- 初始加载仍读取整张地图的资源，网格实例化和视锥剔除主要降低每帧提交量。诊断可查看 `window.__scene.getObjectByName('srd_batches').userData.stats`，其中 submitted 和 distant 统计合并绘制的网格实例，不是布局记录数。
+- `node test-large-scenes.mjs --compare` 在独立页面中仅切换批处理、远景和可见性筛选，其他场景配置相同。测量文件 `data/checks/large-performance.json` 与实测截图只保留在本机。首次构建布局清单和浏览器读取已生成的清单是两种不同的计时。

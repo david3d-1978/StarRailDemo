@@ -17,7 +17,12 @@ export function environmentMaterial(m,uniforms){
     compile.call(this,shader,renderer)
     Object.assign(shader.uniforms,uniforms)
     shader.vertexShader='varying float roomHeight;\n'+shader.vertexShader.replace(
-      '#include <worldpos_vertex>','#include <worldpos_vertex>\n roomHeight=(modelMatrix*vec4(transformed,1.)).y;')
+      '#include <worldpos_vertex>',`#include <worldpos_vertex>
+        vec4 localPos=vec4(transformed,1.);
+        #ifdef USE_INSTANCING
+          localPos=instanceMatrix*localPos;
+        #endif
+        roomHeight=(modelMatrix*localPos).y;`)
     shader.fragmentShader=`
       varying float roomHeight;
       uniform vec4 distanceMist, verticalMist;

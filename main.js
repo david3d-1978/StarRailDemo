@@ -1,3 +1,4 @@
+import {setupTravel} from './chapter.js'
 import * as T from 'three'
 import {Locomotion,movementClips,wrap} from './movement.js'
 import {FollowCamera} from './camera.js'
@@ -68,10 +69,10 @@ async function init(){
    scene.add(sun.target)
  }
  // From the upper landing the far side of the arena is over 160 m away.
- if(world?.arena){cam.far=320;cam.updateProjectionMatrix()}
+ if(world?.arena||world?.large){cam.far=world.large?480:320;cam.updateProjectionMatrix()}
  const atmosphere=world?.museum?museumLighting(r,scene,sun,world.icon,world.profiles):
    world?.arena?arenaLighting(r,scene,sun,world.profiles?.find(p=>p.id==='m305')):
-   world?.stage?stageLighting(r,scene,sun,world.profiles?.[0]):null
+   world?.stage?stageLighting(r,scene,sun,world.profiles,world.large):null
  const {model,title,library,choose}=await loadCharacter($('model'),warn)
  scene.add(model)
  window.__charModel=model
@@ -129,6 +130,8 @@ async function init(){
  const player=new Locomotion(model,clips,world)
  const camera=new FollowCamera(cam,r.domElement,model,height,obstacles,world?.collision,world?.entryPitch)
  const lift=world?.lift,guide=$('liftGuide')
+ const travel=setupTravel(world?.travel,model,camera,()=>{keys.clear();turn=0},
+   ()=>paused||lift?.moving||lift?.guide(model.position).key==='F')
  function interact(code){
    if(!lift||lift.moving||paused)return
    const cue=lift.guide(model.position)
@@ -185,6 +188,7 @@ async function init(){
  if(shader)toggleStyle()
  window.onkeydown=e=>{
    if(e.altKey||e.ctrlKey||e.metaKey||e.repeat)return
+   if(travel?.key(e.code))return
    if(e.code==='KeyF'||e.code==='KeyG'){interact(e.code.slice(3));return}
    if(e.code==='ShiftLeft'||e.code==='ShiftRight'){
      if(clips.run){run=!run;showGait()}
@@ -208,7 +212,7 @@ async function init(){
  warm().then(()=>{$('stats').dataset.ready='true'})
  r.setAnimationLoop(t=>{
  const dt=Math.min(.05,Math.max(0,(t-last)/1000));last=t
- if(!paused){
+ if(!paused&&!travel?.busy){
    if(world?.arena)scene.userData.arenaSeconds=(scene.userData.arenaSeconds??0)+dt
    direction.set(keys.has('KeyD')-keys.has('KeyA'),0,keys.has('KeyS')-keys.has('KeyW')).normalize().applyAxisAngle(up,camera.yaw)
    const riding=lift?.riding
@@ -232,7 +236,8 @@ async function init(){
    sun.position.sub(sun.target.position).add(model.position)
    sun.target.position.copy(model.position)
  }
- camera.update(dt,paused?zero:player.velocity)
+ camera.update(dt,paused||travel?.busy?zero:player.velocity)
+ travel?.update()
  const clip=player.clip
  const stats=$('stats')
  stats.dataset.state=player.state
@@ -240,6 +245,7 @@ async function init(){
  stats.textContent=report+' · '+(clip?.name.replace(/^.*_Ani_/,'')||'静态')+' · Z '+model.position.z.toFixed(2)+(clip?.supplemented?' · 肢体补足':'')
  shader?.({enabled:cartoon,outline:$('ink').checked,temperature:Number($('warm').value),
     gloss:Number($('gloss').value),shadow:Number($('shade').value)})
+ world?.prepareView?.(cam)
  if(atmosphere)atmosphere.render(cam)
  else r.render(scene,cam)
  })

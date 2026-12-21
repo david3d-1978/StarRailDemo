@@ -251,29 +251,57 @@ export function arenaLighting(renderer,scene,sun,profile){
 
 // StageData carries fixture transforms, but not the baked contribution from
 // interior lights. Bound the number of live lights regardless of layout size.
-export function stageLighting(renderer,scene,sun,profile){
-  if(!profile)return null
-  const {f,v,b,g}=profile
+export function stageLighting(renderer,scene,sun,profiles=[],large=false){
+  if(!profiles.length)return null
   const u=scene.userData.roomUniforms
   const hemi=scene.children.find(o=>o.isHemisphereLight)
-  const fill=sample(g.AmbientColor,.5)
-  hemi.color.copy(sample(g.AmbientColor,0)).lerp(fill,.32)
-  hemi.groundColor.copy(sample(g.AmbientColor,1)).lerp(fill,.22)
-  hemi.intensity=Math.PI*.63*f.AmbientIntensity
-  scene.environmentIntensity=.19*(f.GlobalReflectionCubeIntensity??1)
-  scene.background.copy(fill)
-  scene.fog.density=0
-  sun.position.copy(direction(v.SceneLightDir)).multiplyScalar(25)
-  sun.color.fromArray(v.SceneLightColor)
-  sun.intensity=Math.PI*f.SceneLightIntensity
-  sun.castShadow=b.EnableMainLightShadow!==false&&sun.color.getHex()!==0
-  u.surfaceScale.value.set(f.DiffuseScale??1,f.SpecScale??1)
-  u.nightWeight.value=.48+.52*(f.EmissionWeight??1)
-  u.distanceMist.value.set(f.FogNear,f.FogFar-f.FogNear,b.ENABLE_FOG===false?0:f.FogDensity,1)
-  if(g.FogColor)u.upperMist.value.copy(sample(g.FogColor,.5))
-  else u.upperMist.value.fromArray(v.FogColor)
-  scene.userData.characterLight=new T.Color().fromArray(v.MainLightColor).multiplyScalar(f.MainLightIntensity)
-  scene.userData.characterKey=direction(v.MainLightDir)
+  const look={cool:.4,exposure:0,occlusion:large?0:1.65}
+  let profile
+  const selector=document.getElementById('timeOfDay')
+  function apply(next){
+    profile=next
+    const {f,v,b,g}=next
+    const fill=sample(g.AmbientColor,.5)
+    hemi.color.copy(sample(g.AmbientColor,0)).lerp(fill,.32)
+    hemi.groundColor.copy(sample(g.AmbientColor,1)).lerp(fill,.22)
+    hemi.intensity=Math.PI*(large?1:.63)*f.AmbientIntensity
+    scene.environmentIntensity=.19*(f.GlobalReflectionCubeIntensity??1)
+    scene.fog.density=0
+    sun.position.copy(direction(v.SceneLightDir)).multiplyScalar(large?45:25).add(sun.target.position)
+    sun.color.fromArray(v.SceneLightColor)
+    sun.intensity=Math.PI*f.SceneLightIntensity
+    sun.castShadow=b.EnableMainLightShadow!==false&&sun.color.getHex()!==0
+    sun.shadow.intensity=f.ShadowStrength??1
+    if(large){
+      sun.shadow.bias=-.00018
+      sun.shadow.camera.far=90
+      sun.shadow.camera.updateProjectionMatrix()
+    }
+    u.surfaceScale.value.set(f.DiffuseScale??1,f.SpecScale??1)
+    u.nightWeight.value=large?f.EmissionWeight??1:.48+.52*(f.EmissionWeight??1)
+    u.distanceMist.value.set(f.FogNear,f.FogFar-f.FogNear,b.ENABLE_FOG===false?0:f.FogDensity,1)
+    const near=f.HeightFogFogNear??0
+    u.verticalMist.value.set(near,Math.max(1,(f.HeightFogFogFar??100)-near),large?f.HeightFogDensity??0:0,0)
+    u.mistHeight.value.set(f.HeightFogBaseHeight??0,f.HeightFogRange||1)
+    if(g.FogColor)u.upperMist.value.copy(sample(g.FogColor,.5))
+    else u.upperMist.value.fromArray(v.FogColor)
+    if(g.HeightFogColor)u.lowerMist.value.copy(sample(g.HeightFogColor,.5))
+    else u.lowerMist.value.fromArray(v.HeightFogColor||v.FogColor||[0,0,0])
+    scene.background.copy(large?u.upperMist.value:fill)
+    scene.userData.characterLight??=new T.Color()
+    scene.userData.characterLight.fromArray(v.MainLightColor).multiplyScalar(f.MainLightIntensity)
+    scene.userData.characterKey=direction(v.MainLightDir)
+    look.exposure=f.Exposure??0
+    document.getElementById('areaLight').title=profile.file
+  }
+  if(profiles.length>1){
+    document.getElementById('timePicker').hidden=false
+    for(const item of profiles)selector.add(new Option(item.label,item.id))
+    const requested=new URLSearchParams(location.search).get('time')
+    if(profiles.some(p=>p.id===requested))selector.value=requested
+    selector.onchange=()=>apply(profiles.find(p=>p.id===selector.value))
+  }
+  apply(profiles.find(p=>p.id===selector.value)||profiles[0])
   const fixtures=[]
   for(const prop of scene.getObjectByName('srd_layout').children){
     if(!/lamp|droplight|chandelier/i.test(prop.userData.layoutAsset))continue
@@ -291,7 +319,6 @@ export function stageLighting(renderer,scene,sun,profile){
   })
   const shadow=contactShadow(scene)
   const finish=museumPost(renderer,null)
-  const look={cool:.4,exposure:f.Exposure??0,occlusion:1.65}
   return {render(view){
     shadow.position.copy(sun.target.position).y+=.026
     for(const x of fixtures)x.d=x.p.distanceToSquared(sun.target.position)
@@ -300,7 +327,7 @@ export function stageLighting(renderer,scene,sun,profile){
       const x=fixtures[i]
       light.position.copy(x.p)
       light.distance=x.high?18:7
-      light.intensity=(x.high?17:4.5)*(1-T.MathUtils.smoothstep(x.d,100,480))
+      light.intensity=(x.high?17:large?12:4.5)*(1-T.MathUtils.smoothstep(x.d,100,480))
     })
     finish(scene,view,look,profile,'ssr',.23,0,1)
   }}

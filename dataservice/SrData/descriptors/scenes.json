@@ -16,5 +16,39 @@
   },
   "machinehouse": {
     "name": "机械屋"
+  },
+  "m201": {
+    "name": "大矿区"
+  },
+  "undercity": {
+    "name": "磐岩镇"
+  },
+  "square": {
+    "name": "行政区广场",
+    "stage": "Chap01_ADV_Area_Square_01"
+  },
+  "qlipoth": {
+    "name": "克里珀堡",
+    "stage": "Chap01_INT_Office_01"
+  },
+  "florist": {
+    "name": "长夏花店",
+    "stage": "Chap01_INT_FlowerShop_01"
+  },
+  "city_battlefield": {
+    "name": "城市战场",
+    "stage": "Chap01_BAT_Area_Square_01"
+  },
+  "cheap_room": {
+    "name": "廉价客房",
+    "stage": "Chap01_INT_Orphanage_01_Room"
+  },
+  "clinic": {
+    "name": "娜塔莎的诊所",
+    "stage": "Chap01_INT_HospitalRoom_01"
+  },
+  "boxing_club": {
+    "name": "搏击俱乐部",
+    "stage": "Chap01_INT_BoxingClub_01"
   }
 }

@@ -3,6 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:,">
+<link rel="stylesheet" href="/chapter.css">
 <title>云海驿站 · 场景与角色</title>
 <style>
 *{box-sizing:border-box;-webkit-user-select:none;user-select:none}
@@ -29,7 +30,7 @@ input[type=checkbox]{accent-color:#84e2dd}
 aside button{padding:6px 9px}
 body.clean aside,body.clean footer{display:none}
 #areaPicker{margin:9px 0 5px;color:#98ebdf;border-top:1px solid #ffffff29;padding-top:8px}
-#areaPicker[hidden]{display:none}
+#timePicker[hidden],#areaPicker[hidden]{display:none}
 #areaPicker select{width:68%;background:#193554;color:#fff1c8;border:1px solid #ffffff47}
 #areaLight{font-size:12px;color:#b0ccd9}
 #liftGuide{position:absolute;right:3%;top:7%;display:flex;align-items:center;gap:10px;background:#0c1c31ed;color:#fff;
@@ -43,9 +44,24 @@ canvas{touch-action:none}
 footer{font-size:13px;padding:9px 16px;display:flex;gap:14px;flex-wrap:wrap;max-width:94%}
 kbd{font:600 12px system-ui;color:#ffd896}
 </style>
+<button hidden id="openMap"><kbd>M</kbd>　贝洛伯格　<span id="currentArea"></span></button>
+<button hidden id="gateHint"></button>
+<div hidden id="gatePin" aria-hidden="true"></div>
+<dialog id="chapterMap" aria-labelledby="atlasTitle">
+  <header><strong id="atlasTitle">贝洛伯格</strong> <span id="explored"></span>
+    <button id="closeMap" aria-label="关闭地图">×</button></header>
+  <div id="railMap">
+    <svg id="railLines" width="100%" height="100%" aria-hidden="true"></svg>
+    <small>上层区</small><small>下层区</small>
+  </div>
+  <div id="legend">◆ 当前位置　 ━ 楼层连接　┄ Demo 接驳　 ·　按行进方向逐站前往</div>
+  <div id="journey"><div id="itinerary"></div><button id="track">追踪入口</button><button id="nextStop"></button></div>
+</dialog>
+<div hidden id="onTrain" role="status"></div>
 <aside>
 <button id="refresh">重新读取 ↻</button><img id="museumIcon" hidden alt=""><b id="zone">云海驿站</b>　<small id="stream">07</small>
 <label id="areaPicker" hidden>切换区域<select id="area"></select></label>
+<label hidden id="timePicker">环境<select id="timeOfDay" style="width:68%"></select></label>
 <div id="areaLight" hidden></div>
 <details hidden id="environment" open>
 <summary>展厅光照 <small id="profileSource">· 手调预设</small></summary>

@@ -51,6 +51,8 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
         var prefabFile = Root(pre).assetsFile;
         var refs = prefabFile.m_Externals;
         var recovered = new Dictionary<int,string>();
+        var omittedEffects = new HashSet<string>();
+        var extendedSlots = new HashSet<string>();
         foreach (var filter in prefabFile.Objects.OfType<MeshFilter>())
         {
             if (filter.m_GameObject.TryGet(out var owner) && Proxy(owner.m_Name)) continue;
@@ -58,6 +60,11 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
             if (ptr.m_FileID == 0 || recovered.ContainsKey(ptr.m_FileID)) continue;
             var hash = Regex.Match(refs[ptr.m_FileID-1].pathName, @"CAB-([0-9a-f]{32})").Groups[1].Value;
             if (lookup(hash) != null) continue;
+            if (owner != null && Regex.IsMatch(owner.m_Name,"^(water_|wave)",RegexOptions.IgnoreCase))
+            {
+                omittedEffects.Add(owner.m_Name);
+                continue;
+            }
             var hit = FullMapLookup.FindMesh(fullMap, ptr.m_PathID, hash, loader);
             if (hit == null) throw new InvalidDataException($"Missing CAB-{hash} mesh {ptr.m_PathID}");
             items.Add((hit.block,hit.offset));
@@ -86,12 +93,16 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
         bool rockFallback = stem == Rock && source == "bounds";
         void Visit(GameObject go, string node)
         {
-            var refsForNode = go.m_MeshRenderer?.m_Materials;
+            var refsForNode = go.m_MeshRenderer?.m_Materials ?? go.m_SkinnedMeshRenderer?.m_Materials;
+            if (!Proxy(node) && refsForNode != null && Regex.IsMatch(go.m_Name,"^(water_|wave)",RegexOptions.IgnoreCase) &&
+                refsForNode.Any(p => p.m_FileID > 0 && lookup(Regex.Match(refs[p.m_FileID-1].pathName, @"CAB-([0-9a-f]{32})").Groups[1].Value) == null))
+                omittedEffects.Add(go.m_Name);
+            if (omittedEffects.Contains(go.m_Name)) return;
             var shadowOnly = !Proxy(node) && refsForNode is { Count: > 0 } && refsForNode.All(p =>
                 Path.GetFileName(Reference(p.m_FileID)).Contains("shadowcaster",StringComparison.OrdinalIgnoreCase));
-            if (go.m_MeshRenderer != null && !Proxy(node) && !shadowOnly)
+            if (refsForNode != null && !Proxy(node) && !shadowOnly && refsForNode.Any(p => p.m_PathID != 0))
             {
-                var ptr = go.m_MeshFilter.m_Mesh;
+                var ptr = go.m_SkinnedMeshRenderer != null ? go.m_SkinnedMeshRenderer.m_Mesh : go.m_MeshFilter.m_Mesh;
                 var model = Reference(ptr.m_FileID);
                 if (!ptr.TryGet(out var mesh)) throw new InvalidDataException($"Missing mesh {ptr.m_PathID} in {model}");
                 if (source == "bounds")
@@ -101,7 +112,7 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
                     if (error > .005f) throw new InvalidDataException($"Alias bounds differ by {error:F5} m");
                 }
                 var slots = new List<string>();
-                foreach (var mat in go.m_MeshRenderer.m_Materials)
+                foreach (var mat in refsForNode)
                 {
                     if (rockFallback)
                     {
@@ -138,11 +149,10 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
             throw new InvalidDataException("Incomplete renderer group");
         foreach (var m in conv.MeshList)
         {
-            if (!slotsByPath.TryGetValue(m.Path, out var slots) || slots.Length == 0 ||
-                (slots.Length != 1 && slots.Length != m.SubmeshList.Count))
+            if (!slotsByPath.TryGetValue(m.Path, out var slots) || slots.Length == 0 || slots.Length > m.SubmeshList.Count)
                 throw new InvalidDataException("Slot mismatch at " + m.Path);
-            // A single shared display finish covers both submeshes.
-            for (int i=0; i<m.SubmeshList.Count; i++) m.SubmeshList[i].Material = slots[slots.Length == 1 ? 0 : i];
+            if (slots.Length < m.SubmeshList.Count) extendedSlots.Add(m.Path);
+            for (int i=0; i<m.SubmeshList.Count; i++) m.SubmeshList[i].Material = slots[Math.Min(i,slots.Length-1)];
         }
         // StagePrefabInfo has the entire root TRS. Keep child transforms intact.
         conv.RootFrame.LocalPosition = Vector3.Zero;
@@ -151,7 +161,7 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
         // Retain the existing single-renderer evidence fields for mine boxes.
         var single = renderers.Count == 1 ? renderers[0] : null;
         return new Result(path, source, Serializers.SerializeModel(conv), materials, single?.slots,
-            new { requested, resolved = path, source, fromBundle, maxBoundsError = error,
+            new { requested, resolved = path, source, fromBundle, maxBoundsError = error, omittedEffects, extendedSlots,
                 prefab = path, node = single?.node, meshPathId = single?.meshPathId, slots = single?.slots,
                 materialSource = rockFallback ? "family" : "renderer", renderers });
     }

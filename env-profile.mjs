@@ -56,14 +56,20 @@ export async function environmentProfiles(root,sceneId='museum',moduleName,label
   catch{result.warnings.push('环境目录无法读取，使用手调预设');return result}
   if(moduleName&&/^chap[0-9]+_[a-z0-9_]+$/i.test(moduleName)){
     // Match the stage name rather than requiring a per-scene list of lighting files.
-    const target=moduleName.replace('_','_CloseView_').toLowerCase()+'.enviroprofile.v2profile.json'
-    const file=(await readdir(base)).find(n=>n.toLowerCase()===target)
-    if(!file)return result
-    try{
-      const path=await checkedPath(base,{path:resolve(base,file)})
-      const data=JSON.parse((await readFile(path,'utf8')).replace(/^\uFEFF/,''))
-      result.profiles.push({id:sceneId,label:labelName,file,...parseProfile(data)})
-    }catch{result.warnings.push('场景环境配置不完整，已使用默认照明')}
+    const stem=moduleName.replace(/_maz_(m\d+)_mainline_(\d+)$/i,'_ADV_Area_$1_$2')
+      .replace('_','_CloseView_').toLowerCase()
+    const names=await readdir(base)
+    for(const [suffix,key,label] of [['',sceneId,labelName],['_day','day','白天'],['_night','night','夜晚']]){
+      const stems=[stem,stem.replace('_closeview_int_', '_closeview_adv_int_'),
+        stem.replace('_closeview_int_', '_int_'),stem.replace('_closeview_bat_', '_closeview_adv_')]
+      const file=stems.map(s=>names.find(n=>n.toLowerCase()===s+suffix+'.enviroprofile.v2profile.json')).find(Boolean)
+      if(!file)continue
+      try{
+        const path=await checkedPath(base,{path:resolve(base,file)})
+        const data=JSON.parse((await readFile(path,'utf8')).replace(/^\uFEFF/,''))
+        result.profiles.push({id:key,label,file,...parseProfile(data)})
+      }catch{result.warnings.push('场景环境配置不完整，已跳过 '+label)}
+    }
     return result
   }
   const sources=arena?[['m305','Area_M305_01_Night','搏击竞技场 · 夜晚']]:profiles

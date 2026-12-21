@@ -178,6 +178,18 @@ export function createSrdSceneLoader(config,warn,scene){
   async function materialFor(name){
     return unique(name,async()=>{
       const def=config.materials?.[name]
+      // Some weathered props specify only a terrain overlay. Keep the
+      // renderer identity and record any borrowed base atlas explicitly.
+      const family=name.replace(/_old$/i,'')
+      if(!def?.map&&def?.floats?._UseTerrain===1&&family!==name&&config.materials[family]?.map){
+        const base=await materialFor(family)
+        const replacement=base.clone()
+        replacement.name=name
+        replacement.userData.baseAtlas=family
+        replacement.customProgramCacheKey=base.customProgramCacheKey
+        replacement.onBeforeCompile=base.onBeforeCompile
+        return replacement
+      }
       const fl=def?.floats||{},co=def?.colors||{}
       const color=co._BaseColor||co._TintColor||co._Color
       const data={albedo:fl._AlbedoScale??1,smoothness:fl._SmoothnessScale??1,
@@ -306,6 +318,13 @@ export function createSrdSceneLoader(config,warn,scene){
     const {root,meshes}=buildModel(buf)
     for(const mesh of meshes){
       if(part.collider){mesh.visible=false;continue}
+      if(part.shadowOnly){
+        mesh.material=await unique('@shadow-only',()=>new T.MeshBasicMaterial({
+          colorWrite:false,depthWrite:false,side:T.DoubleSide
+        }))
+        mesh.castShadow=true
+        continue
+      }
       mesh.receiveShadow=!/fakeskybox/i.test(part.name)
       mesh.castShadow=mesh.receiveShadow
       const slots=isMuseumScene?slotsForMesh(mesh.name):null
@@ -753,6 +772,105 @@ async function illuminateMuseum(group,scene,slides,warn){
   }
 }
 
+// Keep the authoritative transforms for collision and lighting. Upload only
+// the visible subset of each repeated mesh; no regrouping as the player moves.
+export function batchScenery(scene,group,templates){
+  const batches=new T.Group()
+  batches.name='srd_batches'
+  const buckets=new Map(),fixed=[]
+  const reflection=new T.Matrix4().makeScale(-1,1,1)
+  for(const prop of group.children){
+    const key=prop.userData.layoutAsset
+    if(/collider/.test(key))continue
+    const template=templates.get(key)
+    prop.traverseVisible(mesh=>{
+      if(!mesh.isMesh)return
+      if(mesh.isSkinnedMesh||[mesh.material].flat().some(m=>m.transparent)){
+        // Transparent meshes need individual depth sorting.
+        fixed.push(mesh)
+        return
+      }
+      // WebGL instancing cannot mix winding signs in one draw call.
+      const flip=mesh.matrixWorld.determinant()<0
+      const id=key+'/'+mesh.geometry.id+'/'+Number(flip)
+      if(!buckets.has(id))buckets.set(id,{key,mesh,flip,items:[],low:template.low})
+      const bucket=buckets.get(id)
+      if(!mesh.geometry.boundingSphere)mesh.geometry.computeBoundingSphere()
+      const sphere=mesh.geometry.boundingSphere.clone().applyMatrix4(mesh.matrixWorld)
+      const matrix=mesh.matrixWorld.clone()
+      if(flip)matrix.premultiply(reflection)
+      if(!mesh.geometry.boundingBox)mesh.geometry.computeBoundingBox()
+      const bounds=mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld)
+      bucket.items.push({sphere,bounds,matrix,distant:false,origin:prop.matrixWorld})
+    })
+  }
+  scene.add(batches)
+  for(const b of buckets.values()){
+    const create=(src,shadow)=>{
+      const obj=new T.InstancedMesh(src.geometry,src.material,b.items.length)
+      obj.name=src.name
+      obj.castShadow=shadow
+      obj.receiveShadow=src.receiveShadow
+      obj.userData.layoutAsset=b.key
+      obj.frustumCulled=false
+      obj.instanceMatrix.setUsage(T.DynamicDrawUsage)
+      if(b.flip)obj.scale.x=-1
+      batches.add(obj)
+      return obj
+    }
+    b.near=create(b.mesh,b.mesh.castShadow)
+    if(b.low){
+      b.far=create(b.low,false)
+      for(const item of b.items){
+        item.farMatrix=new T.Matrix4().multiplyMatrices(item.origin,b.low.matrixWorld)
+        if(b.flip)item.farMatrix.premultiply(reflection)
+      }
+    }
+  }
+  // The clones retain their material/transform metadata but don't submit
+  // duplicate draws. Transparent/skinned parts remain in the original tree.
+  const keep=new Set(fixed)
+  group.traverse(o=>{
+    if(o.isMesh&&!keep.has(o))o.visible=false
+    if(!o.isSkinnedMesh&&!o.isBone)o.matrixAutoUpdate=false
+  })
+  const frustum=new T.Frustum(),vp=new T.Matrix4()
+  function finish(obj,n){
+    obj.visible=n>0
+    obj.count=n
+    if(n)obj.instanceMatrix.needsUpdate=true
+  }
+  const stats=batches.userData.stats={submitted:0,distant:0,culled:0}
+  return camera=>{
+    camera.updateMatrixWorld()
+    vp.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse)
+    frustum.setFromProjectionMatrix(vp)
+    stats.submitted=stats.distant=stats.culled=0
+    for(const b of buckets.values()){
+      let near=0,far=0,casts=false
+      for(const item of b.items){
+        const {sphere,bounds}=item
+        const distance=bounds.distanceToPoint(camera.position)
+        // Leave a margin for nearby off-screen shadow casters.
+        if((distance>18&&(!frustum.intersectsSphere(sphere)||!frustum.intersectsBox(bounds)))||
+          distance>Math.max(42,Math.min(310,sphere.radius*135))){
+          stats.culled++
+          continue
+        }
+        if(b.far)item.distant=distance>(item.distant?23:28)
+        if(distance<28)casts=true
+        if(item.distant)b.far.setMatrixAt(far++,item.farMatrix)
+        else b.near.setMatrixAt(near++,item.matrix)
+      }
+      b.near.castShadow=casts&&b.mesh.castShadow
+      finish(b.near,near)
+      if(b.far)finish(b.far,far)
+      stats.submitted+=near+far
+      stats.distant+=far
+    }
+  }
+}
+
 // Layout-driven instance rendering: authoritative placements from design data.
 // Each unique asset is converted once (mesh blob -> template), instances clone the
 // template sharing geometry/materials, then apply world transform from the layout.
@@ -782,6 +900,15 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
         const authored=t.root.children[0]
         authored.position.setScalar(0)
         authored.quaternion.identity()
+      }
+      if(config.large&&a.lod&&t.meshes.length===1){
+        // A matched material chain alone is insufficient if pivots differ.
+        try{
+          const low=await loadPart({...a,mesh:a.lod.mesh,name:stem})
+          const b=new T.Box3().setFromObject(t.root),l=new T.Box3().setFromObject(low.root)
+          const gap=b.min.distanceTo(l.min)+b.max.distanceTo(l.max)
+          if(low.meshes.length===1&&gap<.15*b.getSize(new T.Vector3()).length())t.low=low.meshes[0]
+        }catch(e){warn('远景模型不可用，保留原网格 '+stem)}
       }
       templates.set(stem,t)
     }catch(e){warn('布局资产失败 '+stem+' '+e.message)}
@@ -827,7 +954,11 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
         try{
           const tree=bakeCollision(o)
           // Museum airwalls follow the display cases. Arena fences remain disabled.
-          if(/airwall/i.test(clone.userData.layoutAsset)){if(museum)collision.walls.add(tree)}
+          if(/airwall/i.test(clone.userData.layoutAsset)){if(museum||config.large)collision.walls.add(tree)}
+          else if(config.large&&/ground_wall/i.test(clone.userData.layoutAsset)){
+            collision.walls.add(tree)
+            collision.camera.add(tree)
+          }
           else if(/camera/i.test(clone.userData.layoutAsset))collision.camera.add(tree)
           else collision.trees.add(tree)
         }catch(e){}
@@ -840,7 +971,8 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
       for(const prop of group.children){
         const id=prop.userData.layoutAsset
         if(/collider|fakeskybox|window/i.test(id))continue
-        if(!/_(int|sofa|bed|chair|table|desk|cabinet|wardrobe|counter|shelf|bookshelf|workbench|chest|bench|woodenbox|carton|locker|piano|winebarrel|pillar|luggagecart|foldingscreen|hallstand|bellmachine|drawingboard|suitcase|lift)_/i.test(id))continue
+        const barrier=config.large&&/_(tent|minebox|roadblock|oiltank|snackcar|trashcan|minecart|medicalcart|bonfire|crate|ironnet|streetlamp)_/i.test(id)
+        if(!barrier&&!/_(int|sofa|bed|chair|table|desk|cabinet|wardrobe|counter|shelf|bookshelf|workbench|chest|bench|woodenbox|carton|locker|piano|winebarrel|pillar|luggagecart|foldingscreen|hallstand|bellmachine|drawingboard|suitcase|lift)_/i.test(id))continue
         const box=new T.Box3().setFromObject(prop)
         if(box.max.y-box.min.y>.32&&!box.isEmpty()){
           const tree=bakeCollision(prop)
@@ -849,8 +981,9 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
         }
       }
     }
-    // visible ground truth: walking surfaces baked from visible ground meshes
-    group.traverse(o=>{
+    // Outdoor ground is fully covered by the authored navigation colliders.
+    // Avoid baking every GRD prop (including hundreds of overhead pipes).
+    if(!config.large||!collision.trees.size)group.traverse(o=>{
       if(!o.isMesh||!o.visible)return
       if(layout.scene==='m305'&&/bdp_boxingring_01/i.test(o.name)&&o.matrixWorld.elements[13]<0){
         // The collision proxy floats a few centimetres above the curved ring.
@@ -872,7 +1005,8 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
     const car=await loadPart(layout.lift)
     lift=arenaLift(scene,collision,group,layout.lift.landing,car)
   }
-  return {group,count,lift}
+  const prepareView=config.large?batchScenery(scene,group,templates):null
+  return {group,count,lift,prepareView}
 }
 
 // Streaming world loader mirroring world.js semantics, consuming service scene manifests.

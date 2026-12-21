@@ -101,7 +101,17 @@ export function buildModel(buf){
 export function buildTexture(buf,{srgb=false}={}){
   const {header,region}=parseSrd(buf)
   const data=region(header.data)
-  const f=header.format
+  const f=header.format==='raw:26'?'bc4':header.format
+  if(f==='bc4'||f==='bc6h'||f==='raw:24'){
+    // Legacy SRD blobs may include the full mip chain. Upload level zero only.
+    const n=Math.ceil(header.width/4)*Math.ceil(header.height/4)*(f==='bc4'?8:16)
+    if(data.length<n)throw Error(f+' 贴图数据不完整')
+    const texture=new T.CompressedTexture([{data:data.subarray(0,n),width:header.width,height:header.height}],
+      header.width,header.height,f==='bc4'?T.RED_RGTC1_Format:T.RGB_BPTC_UNSIGNED_Format)
+    texture.minFilter=T.LinearFilter
+    texture.needsUpdate=true
+    return texture
+  }
   if(f==='bc7'||f==='bc1'||f==='bc3'||f==='bc5'){
     const tex=new T.CompressedTexture([{data,width:header.width,height:header.height}],header.width,header.height)
     tex.format=f==='bc7'?T.RGBA_BPTC_Format:f==='bc5'?T.RED_GREEN_RGTC2_Format:f==='bc1'?T.RGB_S3TC_DXT1_Format:T.RGBA_S3TC_DXT5_Format

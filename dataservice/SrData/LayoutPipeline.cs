@@ -7,6 +7,8 @@ public sealed class LayoutPipeline(SrdIndex index, BundleLoader loader, LayoutAs
 {
     public const string Root = "assets/asbres/stages/originalrespos/";
     public readonly Dictionary<string, PrefabResolver.Result> prefabs = new();
+    public readonly Dictionary<string, PrefabResolver.Result> distant = new();
+    public readonly HashSet<string> shadowOnly = new();
     public readonly Dictionary<string,string> models = new();
     public readonly Dictionary<string,string> errors = new();
     public readonly Dictionary<string,string> missing = new();
@@ -48,9 +50,20 @@ public sealed class LayoutPipeline(SrdIndex index, BundleLoader loader, LayoutAs
             ensureMap(Interactive(ch));
         }
         ensureMap(Dependencies("common")+"material/scene_shadowcaster");
+        // Only request lower-detail siblings of frequently repeated assets.
+        // A sibling must resolve its own mesh and the same material slots.
+        var lodPaths = new Dictionary<string,string>();
+        if (placements.Count > 1200)
+            foreach (var (key,group) in groups)
+            {
+                var path = group[0].assetPath.ToLowerInvariant();
+                if (group.Length >= 4 && path.EndsWith("_lod0.prefab") && !path.Contains("collider"))
+                    lodPaths[key] = path.Replace("_lod0.prefab","_lod2.prefab");
+            }
         if (module == null)
         {
-            var requested = groups.Values.Select(ps => "assets/asbres/" + ps[0].assetPath.ToLowerInvariant());
+            var requested = groups.Values.Select(ps => "assets/asbres/" + ps[0].assetPath.ToLowerInvariant())
+                .Concat(lodPaths.Values.Select(p => "assets/asbres/" + p));
             foreach (var dir in requested.GroupBy(p => p[..(p.LastIndexOf('/')+1)]))
                 foreach (var pair in loader.FindPrefabs(index,dir.Key,dir)) extras.TryAdd(pair.Key,pair.Value);
         }
@@ -65,7 +78,12 @@ public sealed class LayoutPipeline(SrdIndex index, BundleLoader loader, LayoutAs
             var fallback = assembler.ResolveModelContainer(stem,ch);
             try
             {
-                if (stem.Contains("collider"))
+                if (stem.EndsWith("_sc") && fallback != null)
+                {
+                    shadowOnly.Add(key);
+                    models[key] = fallback;
+                }
+                else if (stem.Contains("collider"))
                 {
                     var mesh = resolver.ColliderMesh(path);
                     colliders[key] = (mesh.model,mesh.meshPathId,path);
@@ -82,6 +100,21 @@ public sealed class LayoutPipeline(SrdIndex index, BundleLoader loader, LayoutAs
                     if (!stem.Contains("collider")) errors[key] = ex.Message;
                 }
             }
+        }
+        foreach (var (key,path) in lodPaths)
+        {
+            if (!prefabs.TryGetValue(key,out var original) || original.mats == null ||
+                original.bytes.Length * (long)groups[key].Length < 1_000_000) continue;
+            var stem = Path.GetFileNameWithoutExtension(path);
+            if (!extras.ContainsKey("assets/asbres/"+path) && !index.TryGet("assets/asbres/"+path,out _,out _)) continue;
+            try
+            {
+                var lower = resolver.Resolve(stem,[new LayoutAssembler.Placement { assetPath=path, stem=stem }]);
+                if (lower.mats != null && lower.mats.SequenceEqual(original.mats) && lower.bytes.Length < original.bytes.Length)
+                    distant[key] = lower;
+            }
+            catch (InvalidDataException) { /* optional LOD, retain the verified original */ }
+            catch (InvalidOperationException) { /* incompatible node hierarchy */ }
         }
         return placements;
     }

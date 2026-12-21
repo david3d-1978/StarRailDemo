@@ -154,7 +154,9 @@ public static class Serializers
         string fmt = tex.m_TextureFormat switch
         {
             TextureFormat.BC7 => "bc7",
+            TextureFormat.BC6H => "bc6h",
             TextureFormat.BC5 => "bc5",
+            TextureFormat.BC4 => "bc4",
             TextureFormat.DXT1 => "bc1",
             TextureFormat.DXT5 => "bc3",
             TextureFormat.RGB24 => "rgb24",
@@ -171,8 +173,8 @@ public static class Serializers
         // Unity stores the full mip chain contiguously (mip 0 first); clients expect mip 0 only.
         long bpp = tex.m_TextureFormat switch
         {
-            TextureFormat.BC7 or TextureFormat.BC5 or TextureFormat.DXT5 => -16, // 16 bytes per 4x4 block
-            TextureFormat.DXT1 => -8,
+            TextureFormat.BC7 or TextureFormat.BC6H or TextureFormat.BC5 or TextureFormat.DXT5 => -16, // 16 bytes per 4x4 block
+            TextureFormat.DXT1 or TextureFormat.BC4 => -8,
             TextureFormat.RGB24 => 3,
             TextureFormat.RGBA32 or TextureFormat.ARGB32 => 4,
             TextureFormat.RGBAHalf => 8,

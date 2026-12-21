@@ -33,6 +33,7 @@ export function bakeCollision(root){
   }
   const geometry=new T.BufferGeometry()
   geometry.setAttribute('position',new T.BufferAttribute(positions,3))
+  geometry.computeBoundingBox()
   return new MeshBVH(geometry)
 }
 
@@ -40,7 +41,8 @@ const slope=Math.cos(46*Math.PI/180)
 const step=.22,drop=.38
 
 export class CollisionWorld{
-  constructor(){
+  constructor(stepHeight=step){
+    this.stepHeight=stepHeight
     this.trees=new Set()
     this.walls=new Set()
     this.camera=new Set()
@@ -55,17 +57,20 @@ export class CollisionWorld{
   }
   cast(ray,far){
     for(const tree of [...this.trees,...this.camera]){
+      if(tree.geometry.boundingBox&&!ray.intersectsBox(tree.geometry.boundingBox))continue
       const hit=tree.raycastFirst(ray,T.DoubleSide,0,far)
       if(hit)far=hit.distance
     }
     return far
   }
-  ground(point,above=step,below=drop){
+  ground(point,above=this.stepHeight,below=drop){
     const support=this.support?.(point)
     if(support!=null)return support>=point.y-below&&support<=point.y+above?support:-Infinity
     this.ray.origin.copy(point).y+=above
     let height=-Infinity
     for(const tree of this.trees){
+      const aabb=tree.geometry.boundingBox
+      if(aabb&&(point.x<aabb.min.x||point.x>aabb.max.x||point.z<aabb.min.z||point.z>aabb.max.z))continue
       const hit=tree.raycastFirst(this.ray,T.DoubleSide,0,above+below)
       if(hit&&Math.abs(hit.face.normal.y)>=slope)height=Math.max(height,hit.point.y)
       // A narrow bevel can be the first hit above an otherwise continuous
@@ -81,16 +86,18 @@ export class CollisionWorld{
     const {radius,segment,box,point,onAxis,normal}=this
     for(let pass=0;pass<4;pass++){
       let changed=false,blocked=false
-      segment.start.copy(candidate).y+=step+radius
+      segment.start.copy(candidate).y+=this.stepHeight+radius
       segment.end.copy(candidate).y+=this.height-radius
       box.makeEmpty().expandByPoint(segment.start).expandByPoint(segment.end).expandByScalar(radius)
-      for(const tree of [...this.trees,...this.walls])tree.shapecast({
+      for(const tree of [...this.trees,...this.walls]){
+        if(tree.geometry.boundingBox&&!box.intersectsBox(tree.geometry.boundingBox))continue
+        tree.shapecast({
         intersectsBounds:b=>b.intersectsBox(box),
         intersectsTriangle:triangle=>{
           const dist=triangle.closestPointToSegment(segment,point,onAxis)
           if(dist>=radius-1e-6)return false
           triangle.getNormal(normal)
-          if(Math.abs(normal.y)>=slope&&point.y<=candidate.y+step+.0001)return false
+          if(Math.abs(normal.y)>=slope&&point.y<=candidate.y+this.stepHeight+.0001)return false
           if(dist<1e-6){blocked=true;return true}
           normal.subVectors(onAxis,point)
           const horizontal=Math.hypot(normal.x,normal.z)
@@ -103,14 +110,15 @@ export class CollisionWorld{
           changed=true
           return false
         }
-      })
+        })
+      }
       if(blocked)return false
       if(!changed)return true
     }
     return false
   }
   place(point){
-    const y=this.ground(point,step,4)
+    const y=this.ground(point,this.stepHeight,4)
     if(!Number.isFinite(y))throw Error('出生点下方没有可行走地面，请检查坐标和模型比例')
     point.y=y
     const start=point.clone()
@@ -124,7 +132,15 @@ export class CollisionWorld{
     for(let i=0;i<steps;i++){
       candidate.copy(pos).add(part)
       if(!this.resolve(candidate))break
-      const ground=this.ground(candidate)
+      let ground=this.ground(candidate)
+      // Narrow seams in slanted stair faces can miss a vertical ray. Require
+      // support on BOTH sides of the foot, still within one legal step.
+      if(!Number.isFinite(ground)&&this.stepHeight>step){
+        const toe=part.clone().normalize().multiplyScalar(.115)
+        const front=this.ground(candidate.clone().add(toe))
+        const back=this.ground(candidate.clone().sub(toe))
+        if(Math.abs(front-back)<=this.stepHeight+.01)ground=front
+      }
       if(!Number.isFinite(ground))break
       candidate.y=ground
       // Reject a step into low headroom.

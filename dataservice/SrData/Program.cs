@@ -842,7 +842,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
     var def = catalog.Lookup(id);
     var blocks = catalog.Blocks(id);
     if (def == null) return Results.NotFound();
-    var version = modern ? "_v9_" + SceneCatalog.Revision(def,blocks) : "";
+    var version = modern ? (def.stage != null ? "_v11_" : "_v10_") + SceneCatalog.Revision(def,blocks) : "";
     var cacheFile = Path.Combine(cacheDir, "manifest_layout_" + id + version + ".json");
     if (File.Exists(cacheFile))
         return Results.Text(File.ReadAllText(cacheFile), "application/json");
@@ -882,7 +882,9 @@ app.MapGet("/srd/layout/{id}", (string id) =>
         foreach (var (stem,result) in pipeline.prefabs)
         {
             var url = "/srd/blob/" + StoreBlob(result.bytes);
-            assetsOut[stem] = new { mesh = url, result.container, result.source, result.mats };
+            var lod = pipeline.distant.TryGetValue(stem,out var lower) ?
+                new { mesh = "/srd/blob/" + StoreBlob(lower.bytes), lower.container } : null;
+            assetsOut[stem] = new { mesh = url, result.container, result.source, result.mats, lod };
             bindingEvidence[stem] = result.evidence;
             neededMatContainers.UnionWith(result.materials);
             preload.Add(url);
@@ -914,7 +916,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                 }
                 catch (Exception ex) { convErrors[stem] = ex.Message; continue; }
             }
-            assetsOut[stem] = new { mesh = url, container };
+            assetsOut[stem] = new { mesh = url, container, shadowOnly = pipeline.shadowOnly.Contains(stem) };
         }
 
         pipeline.LinkColliders(assetsOut,meshBlobs,bindingEvidence);
@@ -995,6 +997,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
         }
         foreach (var stem in byStem.Keys)
         {
+            if (pipeline.shadowOnly.Contains(stem)) continue;
             var core = CoreOf(stem);
             string? best = MatchMat(core, 8);
             if (arena && core == "chap01_bdp_grab_01") best = MatchMat("chap01_prop_grab_01", 8);
@@ -1052,6 +1055,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
         try { EnsureCabMap(matDir); } catch { }
         foreach (var stem in byStem.Keys)
         {
+            if (pipeline.shadowOnly.Contains(stem)) continue;
             // Older installations can still use the same mesh from the mine cart track.
             var nestedBox = arena && stem == "chap01_prop_minebox_03_lod0";
             var pc = nestedBox
@@ -1318,6 +1322,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                 uniqueAssets = assetsOut.Count,
                 resolvedPrefabs = pipeline.prefabs.Count,
                 colliderReferences = pipeline.colliders.Count,
+                shadowOnly = pipeline.shadowOnly.Count, distantModels = pipeline.distant.Count,
                 missingMaps = layMats.Where(m => m.Value is Dictionary<string,object> entry && !entry.ContainsKey("map"))
                     .Select(m=>m.Key).ToArray(),
                 unresolvedReasons, bindingErrors,

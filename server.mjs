@@ -6,6 +6,7 @@ import {extname,resolve,relative,sep} from 'node:path'
 import {configuration,indexDirectory,checkedPath,animationData} from './resources.mjs'
 import {sceneIndex} from './scene-index.mjs'
 import {museumProfile} from './museum.mjs'
+import {chapterFor} from './chapter-graph.mjs'
 import {environmentProfiles} from './env-profile.mjs'
 
 // Optional exhibition slides are separate from the SRD layout and PBR maps.
@@ -23,9 +24,11 @@ async function museumArt(config){
   return Object.fromEntries(files.filter(Boolean))
 }
 
-const mime={'.js':'text/javascript','.html':'text/html; charset=utf-8','.json':'application/json','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp'}
+const mime={'.css':'text/css; charset=utf-8','.js':'text/javascript','.html':'text/html; charset=utf-8','.json':'application/json','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp'}
 const pages=new Set(['index.html','main.js','loader.js','animation.js','pose.js','toon.js','movement.js','camera.js','character.json','porter.glb'])
 pages.add('world.js')
+pages.add('chapter.js')
+pages.add('chapter.css')
 pages.add('collision.js')
 pages.add('gallery.js')
 pages.add('atmosphere.js')
@@ -47,7 +50,7 @@ export const server=createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store')
   res.setHeader('X-Content-Type-Options','nosniff')
   res.setHeader('Cross-Origin-Resource-Policy','same-origin')
-  res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob:")
+  res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob:")
   const type=ext=>res.setHeader('Content-Type',mime[ext]||'application/octet-stream')
   const sceneConfiguration=async()=>{
     try{return JSON.parse((await readFile(process.env.SCENE_CONFIG||'scene.local.json','utf8')).replace(/^﻿/,''))}
@@ -58,13 +61,15 @@ export const server=createServer(async(req,res)=>{
       type('.json')
       const config=await sceneConfiguration()
       if(config?.source==='service'){
-        const sceneId=new URL(req.url,'http://x').searchParams.get('scene')||config.sceneId||'museum'
+        const requested=new URL(req.url,'http://x').searchParams.get('scene')||config.sceneId||'museum'
+        const sceneId=['chapter01','belobog'].includes(requested)?'square':requested
         if(!/^[a-z0-9_-]+$/i.test(sceneId))return res.writeHead(400).end('场景标识无效')
         const request=kind=>fetch('http://127.0.0.1:5290/srd/'+kind+'/'+sceneId,{signal:AbortSignal.timeout(300000)}).catch(()=>null)
         const [upstream,lay]=await Promise.all([request('scene'),request('layout')])
         if(!upstream?.ok)return res.writeHead(upstream?.status||502).end('无法读取场景清单 '+sceneId)
         const manifest=await upstream.json()
         manifest.sceneId=sceneId
+        manifest.chapter=await chapterFor(sceneId)
         if(lay?.ok){
           const layout=await lay.json()
           if(layout.scene&&layout.scene!==sceneId)throw Error('场景与布局不匹配')

@@ -1,0 +1,59 @@
+#openMap,#gateHint{
+ position:fixed;right:3%;z-index:2;color:#f7f3eb;background:#101f34ed;border:1px solid #c9b48a85;
+ padding:10px 16px;font:14px system-ui;box-shadow:0 4px 24px #09132736
+}
+#openMap{top:4%;border-radius:24px}
+#openMap span,#gateHint{color:#ffdc99}
+#openMap:hover,#gateHint:hover{border-color:#ffe1a2}
+#gateHint{top:calc(4% + 52px)}
+#gateHint[data-action="enter"]{background:#ffdf9f;color:#202d42}
+#gatePin{position:fixed;pointer-events:none;transform:translate(-50%,-50%) rotate(45deg);
+ width:16px;height:16px;background:#ffdc90;border:2px solid #fff9e7;outline:3px solid #132139cf;
+ box-shadow:0 0 12px #f7d278}
+#gatePin.extra{background:#6ae5ec}
+body.clean :is(#gatePin,#openMap,#gateHint){display:none}
+body #liftGuide{top:calc(4% + 108px)}
+#chapterMap{width:min(940px,95vw);max-height:94dvh;border:1px solid #c6b69388;border-radius:16px;
+ padding:0;color:#edeff5;background:#101b30;box-shadow:0 30px 90px #070d1ec9}
+#chapterMap::backdrop{background:#050c1ca6;backdrop-filter:blur(6px)}
+#chapterMap header,#journey{display:flex;align-items:center;gap:14px;padding:16px 24px}
+#chapterMap header strong{font-size:22px;letter-spacing:4px;color:#ffdfaa}
+#explored,#legend,#railMap small{font-size:12px;color:#a3bdd4;letter-spacing:1px}
+#chapterMap button{font:14px system-ui;padding:9px 16px;color:#f9f6ec;background:#243952;
+ border:1px solid #6f8aa5;border-radius:24px;transition:background .16s}
+#chapterMap #closeMap{margin-left:auto;padding:0;width:34px;height:34px;font-size:21px;background:transparent}
+#railMap{position:relative;isolation:isolate;height:clamp(328px,52vh,480px);border-block:1px solid #89b3d12e;
+ background:radial-gradient(ellipse at 35% 32%,#24507888,transparent 70%),
+ repeating-linear-gradient(125deg,#91bee50c 0 1px,transparent 1px 45px),#13263e}
+#railMap small{position:absolute;inset:1% 0 auto 0;padding-left:12px}
+#railMap small+small{top:63%;border-top:1px solid #84abc62e;background:#07152257;bottom:0;z-index:-2}
+#railLines{position:absolute;inset:0;z-index:-1}
+#railLines line{stroke:#718ba8;stroke-width:1.7}
+#railLines .extra{stroke:#60c1cb;stroke-dasharray:5 5}
+#railLines .active{stroke:#ffda90;stroke-width:3}
+#railMap button{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;padding:8px 14px}
+#chapterMap button:hover:enabled,#chapterMap button:focus-visible{outline:1px solid #ffde9f;outline-offset:3px;background:#324f6c}
+#railMap button.visited{border-color:#99e6e2}
+#railMap button.here{background:#0a4d5a}
+#railMap button.here:before{content:'◆ ';color:#89ebdf}
+#chapterMap #railMap button[aria-pressed=true],#chapterMap #nextStop:enabled{background:#ffdfa1;color:#152639;border-color:#fff0c8}
+#legend{padding:10px 24px 0}
+#journey{gap:10px}
+#itinerary{flex:1;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+#itinerary small{color:#80d5db}
+#itinerary span:last-child{color:#ffdb98}
+#chapterMap button:disabled{cursor:default;opacity:.55}
+#onTrain{position:fixed;inset:0;z-index:5;background:#0d1a30eb;display:grid;place-items:center;color:#ffe5ab;font-size:18px;letter-spacing:3px}
+#onTrain[hidden]{display:none}
+@media(max-width:750px){
+ #chapterMap #railMap button{font-size:clamp(10px,2.5vw,13px);padding:7px 4px}
+ #journey{flex-wrap:wrap;padding:10px}
+ #itinerary{flex-basis:100%}
+ #legend{letter-spacing:0;padding:8px;font-size:11px}
+ body #liftGuide{top:auto;bottom:21%}
+ #openMap,#gateHint{right:2%;padding:8px;font-size:12px}
+}
+@media(max-width:600px){
+ body aside{top:14%;max-height:60vh}
+ #gateHint{top:auto;bottom:23%}
+}

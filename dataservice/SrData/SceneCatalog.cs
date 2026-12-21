@@ -8,7 +8,9 @@ namespace SrData;
 // a preview of self-contained architecture before placement data is available.
 public sealed class SceneCatalog(string layoutRoot)
 {
-    public record Definition(string name, string module, string group, float[] spawn, float yaw = 0, string chapter = null);
+    public record Definition(string name, string module, string group, float[] spawn, float yaw = 0, string chapter = null,
+        [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string stage = null);
     readonly Dictionary<string, Definition> definitions = JsonSerializer.Deserialize<Dictionary<string,Definition>>(
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "descriptors", "scenes.json")));
 
@@ -23,9 +25,21 @@ public sealed class SceneCatalog(string layoutRoot)
         return definitions.FirstOrDefault(p => p.Value.group == id).Key ?? id;
     }
 
+    // Existing per-scene folders take priority. Reuse a supplied StageData
+    // checkout directly instead of copying game JSON into the source tree.
+    string StageDirectory(string id)
+    {
+        var key = Canonical(id);
+        var local = Path.Combine(layoutRoot,key);
+        if (Directory.Exists(Path.Combine(local,"blocks"))) return local;
+        if (!definitions.TryGetValue(key,out var def) || string.IsNullOrEmpty(def.stage)) return local;
+        if (!Valid(def.stage)) throw new InvalidDataException("Invalid stage identifier");
+        return Path.Combine(layoutRoot,"..","tbg-sparse","Stages","Outputs","Chapter01","Stages",def.stage+"_StageData");
+    }
+
     string StageName(string id)
     {
-        var dir = Path.Combine(layoutRoot,Canonical(id));
+        var dir = StageDirectory(id);
         if (!Directory.Exists(dir)) return null;
         var file = Directory.GetFiles(dir,"*_StageData.json").Order().FirstOrDefault();
         return file == null ? null : Path.GetFileNameWithoutExtension(file)[..^10];
@@ -33,9 +47,11 @@ public sealed class SceneCatalog(string layoutRoot)
 
     public string[] Blocks(string id)
     {
-        var dir = Path.Combine(layoutRoot, Canonical(id), "blocks");
+        var stage = StageDirectory(id);
+        var dir = Path.Combine(stage, "blocks");
+        var battleStage = Path.GetFileName(stage).Contains("_BAT_",StringComparison.OrdinalIgnoreCase);
         return Directory.Exists(dir) ? Directory.GetFiles(dir, "*_BlockData.json")
-            .Where(f => !Path.GetFileName(f).Contains("_BAT_", StringComparison.OrdinalIgnoreCase))
+            .Where(f => battleStage || !Path.GetFileName(f).Contains("_BAT_", StringComparison.OrdinalIgnoreCase))
             .Order(StringComparer.Ordinal).ToArray() : [];
     }
 

@@ -1,3 +1,4 @@
+import {placeGates} from './chapter.js'
 import * as T from 'three'
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
 import {FBXLoader} from 'three/addons/loaders/FBXLoader.js'
@@ -53,6 +54,54 @@ function dispose(group){
   for(const a of assets)a.dispose()
 }
 
+// Sample the actual outdoor ground surfaces from above. Their elevations
+// can be tens of metres above the scene origin, with several stacked decks.
+function outdoorEntry(group,collision,box){
+  const bounds=box.getSize(new T.Vector3())
+  const center=box.getCenter(new T.Vector3())
+  const step=Math.max(4,Math.max(bounds.x,bounds.z)/23)
+  const ray=new T.Ray()
+  const landmarks=group.children.filter(o=>/lamp|sign|poster|cart|tent|box|bench/i.test(o.userData.layoutAsset))
+  const candidates=[]
+  for(let x=box.min.x+step*.5;x<box.max.x;x+=step){
+    for(let z=box.min.z+step*.5;z<box.max.z;z+=step){
+      const p=new T.Vector3(x,box.max.y+1,z)
+      p.y=collision.ground(p,.1,bounds.y+2)
+      if(!Number.isFinite(p.y))continue
+      try{collision.place(p)}catch{continue}
+      // Reject narrow ledges and places inside the camera barrier.
+      const focus=p.clone().setY(p.y+1.25)
+      const gaps=[]
+      for(let i=0;i<8;i++){
+        const a=i*Math.PI/4
+        ray.set(focus,new T.Vector3(Math.sin(a),0,Math.cos(a)))
+        gaps.push(collision.cast(ray,28))
+      }
+      if(Math.min(...gaps)<1.35)continue
+      const features=landmarks.filter(o=>o.position.distanceToSquared(p)<28*28).length
+      for(let i=0;i<8;i++){
+        if(gaps[i]<9||gaps[(i+4)%8]<5)continue
+        const yaw=i*45,a=yaw*Math.PI/180
+        const dir=new T.Vector3(Math.sin(a),0,Math.cos(a))
+        const walk=p.clone()
+        let run=0
+        for(let n=0;n<28;n++){
+          walk.addScaledVector(dir,.46)
+          const y=collision.ground(walk)
+          if(!Number.isFinite(y))break
+          walk.y=y
+          if(!collision.resolve(walk)||walk.distanceTo(p)<run+.25)break
+          run+=.46
+        }
+        const score=run*2+Math.min(20,features)*.33+gaps[i]*.24+
+          Math.min(10,gaps[(i+1)%8],gaps[(i+7)%8])*.46-p.distanceTo(center)*.03
+        if(run>=4)candidates.push({p,yaw,score})
+      }
+    }
+  }
+  return candidates.sort((a,b)=>b.score-a.score)[0]
+}
+
 // Rank walkable locations along the longest floor axis. Prefer a long
 // sightline with clear space behind the avatar for the chase camera.
 function findEntry(group,collision){
@@ -64,6 +113,10 @@ function findEntry(group,collision){
   if(box.isEmpty())return null
   const size=box.getSize(new T.Vector3())
   box.getCenter(center)
+  if(Math.max(size.x,size.z)>90){
+    const entry=outdoorEntry(group,collision,box)
+    if(entry)return entry
+  }
   let best=null
   const headings=size.x>size.z?[90,-90,0,180]:[0,180,90,-90]
   for(const yaw of headings){
@@ -76,7 +129,7 @@ function findEntry(group,collision){
         const p=center.clone().addScaledVector(dir,-span*fraction).addScaledVector(side,offset)
         if(p.x<box.min.x+.4||p.x>box.max.x-.4||p.z<box.min.z+.4||p.z>box.max.z-.4)continue
         // Prefer the floor near the authoring origin over the tops of walls.
-        p.y=T.MathUtils.clamp(1,box.min.y+1,box.max.y+1)
+        p.y=box.min.y>1?box.max.y+1:T.MathUtils.clamp(1,box.min.y+1,box.max.y+1)
         const y=collision.ground(p,.1,size.y+2)
         if(!Number.isFinite(y))continue
         p.y=y
@@ -114,7 +167,9 @@ export async function loadWorld(scene,warn,report,renderer){
   if(!config)return null
   for(const message of config.lighting?.warnings||[])warn(message)
   if(config.format==='srd/1'&&config.type==='scene'){
-    const collision=new CollisionWorld()
+    config.large=!!(config.requiresLayout&&config.layout?.instances.length>1200)
+    // Boulder Town's switchback stair risers measure 25–27 cm.
+    const collision=new CollisionWorld(config.sceneId==='undercity' ? .30 : undefined)
     const srd=await loadSrdWorld(config,scene,warn,report,collision,renderer)
     let entryPitch
     if(config.requiresLayout){
@@ -126,7 +181,7 @@ export async function loadWorld(scene,warn,report,renderer){
         picker.onchange=()=>{
           const url=new URL(location.href)
           url.searchParams.set('scene',picker.value)
-          url.searchParams.delete('entry')
+          for(const k of ['entry','from','goal'])url.searchParams.delete(k)
           location.href=url.href
         }
       }
@@ -148,6 +203,7 @@ export async function loadWorld(scene,warn,report,renderer){
       const requested=url.searchParams.get('entry')
       entry.value=['stairs','ring','lift'].includes(requested)?requested:'upper'
       entry.onchange=()=>{
+        url.searchParams.delete('from')
         url.searchParams.set('entry',entry.value)
         location.href=url.href
       }
@@ -189,14 +245,19 @@ export async function loadWorld(scene,warn,report,renderer){
       if(!fixed){console.warn("place fail at",srd.spawn.x,srd.spawn.y,srd.spawn.z,e.message);throw e}
       collision.place(srd.spawn)
     }
+    const yaw=T.MathUtils.degToRad(config.yaw??0)
+    const travel=placeGates(config.chapter,srd.spawn,yaw,collision,new URLSearchParams(location.search).get('from'))
+    window.__travel=travel
     return {
-      spawn:srd.spawn??new T.Vector3().fromArray(config.spawn),
-      yaw:T.MathUtils.degToRad(config.yaw??0),
+      travel,spawn:srd.spawn??new T.Vector3().fromArray(config.spawn),
+      yaw:travel?.yaw??yaw,
       collision,
       update:srd.update,
+      prepareView:srd.layoutInfo?.prepareView,
       // museum-only dressing (atmosphere/SSR/reflector) gates on actual museum content
       museum:srd.museum,
       stage:config.requiresLayout,
+      large:config.large,
       arena:config.sceneId==='m305',
       lift:srd.layoutInfo?.lift,
       entryPitch,
