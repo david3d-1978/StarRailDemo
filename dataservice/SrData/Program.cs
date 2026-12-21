@@ -849,7 +849,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
 {
     var sw = System.Diagnostics.Stopwatch.StartNew();
     var arena = id == "m305";
-    var cacheFile = Path.Combine(cacheDir, "manifest_layout_" + id + (arena ? "_v3" : "") + ".json");
+    var cacheFile = Path.Combine(cacheDir, "manifest_layout_" + id + (arena ? "_v4" : "") + ".json");
     if (File.Exists(cacheFile))
         return Results.Text(File.ReadAllText(cacheFile), "application/json");
     try
@@ -911,6 +911,27 @@ app.MapGet("/srd/layout/{id}", (string id) =>
             assetsOut[stem] = new { mesh = url, container };
         }
 
+        // The two elevator placements are landings. Keep the moving lift
+        // separate so it isn't counted as another static layout instance.
+        object? lift = null;
+        const string landing = "chap01_prop_dyna_m201_elevator_04_lod0";
+        if (arena && assetsOut.ContainsKey(landing))
+        {
+            const string model = "chap01_prop_lift_03";
+            var source = la.ResolveModelContainer(model);
+            if (source != null)
+            {
+                try
+                {
+                    var bundles = index.Prefix(source).Select(e => (e.block, e.offset)).Distinct().ToList();
+                    var conv = sceneAssembler.ConvertModelContainer(bundles);
+                    var url = "/srd/blob/" + StoreBlob(Serializers.SerializeModel(conv));
+                    lift = new { landing, mesh = url, container = source, mat = "M_Chap01_Prop_Lift_03" };
+                    preload.Add(url);
+                }
+                catch (Exception ex) { convErrors[model] = ex.Message; }
+            }
+        }
         // instances: only for resolvable+converted assets
         var instances = new List<object>();
         var skipped = 0;
@@ -1020,11 +1041,17 @@ app.MapGet("/srd/layout/{id}", (string id) =>
         // material references through the externals CAB chain — the game's real per-slot
         // bindings, replacing the naming-convention guess wherever available.
         var stemMats = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var bindingEvidence = new Dictionary<string, object>();
         var prefabDirP = "assets/asbres/stages/originalrespos/chapter01/prefab/";
         try { EnsureCabMap(matDir); } catch { }
         foreach (var stem in byStem.Keys)
         {
-            var pc = prefabDirP + stem + ".prefab";
+            // The mine cart track subassembly instantiates this exact mesh.
+            // Resolve its renderer through the FBX reference, not a name similarity.
+            var nestedBox = arena && stem == "chap01_prop_minebox_03_lod0";
+            var pc = nestedBox
+                ? "assets/asbres/stages/originalrespos/interactiveprop/chapter01/chap01_gameplayprop_minetramcar_01/chap01_gameplayprop_minetramcar_track_split_three_01_lod0.prefab"
+                : prefabDirP + stem + ".prefab";
             if (!index.TryGet(pc, out _, out _)) continue;
             try
             {
@@ -1043,6 +1070,8 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                     }
                 }
                 if (needed.Count == 0) continue;
+                if (nestedBox)
+                    foreach (var item in index.Prefix(byStem[stem])) needed.Add((item.block, item.offset));
                 var am5 = loader.Load(pitems.Concat(needed).Distinct().ToList());
                 // best renderer = most material slots among GameObjects
                 GameObject? bestGo = null;
@@ -1052,7 +1081,13 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                         if (go.m_MeshRenderer == null) continue;
                         // One prefab bundle may contain unrelated renderers. Do not bind
                         // the largest sibling's materials to an arena mesh.
-                        if (arena && !CoreOf(go.m_Name.ToLowerInvariant()).Equals(CoreOf(stem), StringComparison.OrdinalIgnoreCase)) continue;
+                        if (nestedBox)
+                        {
+                            if (go.m_MeshFilter == null || !go.m_MeshFilter.m_Mesh.TryGet(out var mesh) ||
+                                !mesh.m_Name.Equals(CoreOf(stem), StringComparison.OrdinalIgnoreCase) ||
+                                go.m_MeshRenderer.m_Materials.Count != 2) continue;
+                        }
+                        else if (arena && !CoreOf(go.m_Name.ToLowerInvariant()).Equals(CoreOf(stem), StringComparison.OrdinalIgnoreCase)) continue;
                         if (bestGo == null || go.m_MeshRenderer.m_Materials.Count > bestGo.m_MeshRenderer!.m_Materials.Count)
                             bestGo = go;
                     }
@@ -1071,6 +1106,12 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                     else slots.Add("");
                 }
                 if (!anyResolved) continue;
+                if (nestedBox)
+                {
+                    if (slots.Any(string.IsNullOrEmpty)) continue;
+                    bindingEvidence[stem] = new { prefab = pc, node = bestGo.m_Name,
+                        meshPathId = bestGo.m_MeshFilter.m_Mesh.m_PathID.ToString(), slots };
+                }
                 stemMats[stem] = slots;
                 foreach (var n5 in needed)
                 {
@@ -1249,6 +1290,8 @@ app.MapGet("/srd/layout/{id}", (string id) =>
             materials = layMats,
             assets = assetsOut,
             instances,
+            lift,
+            bindingEvidence,
             preload = preload.Distinct().ToArray(),
             stats = new
             {

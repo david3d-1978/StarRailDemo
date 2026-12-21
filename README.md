@@ -15,7 +15,9 @@ npm start
 先按 [数据服务文档](dataservice/API.md) 启动 5290 服务，再以 `npm start` 启动网页服务。两个本机配置分别选择 `"source": "service"`。在 `scene.local.json` 中用 `sceneId` 选择默认场景，URL 参数优先。
 
 - [博物馆](http://127.0.0.1:5190/?scene=museum) 使用后端布局、网格和材质。网页服务从本地 `environmentRoot` 补充 V2 光照，从 `root` 下的 `texture/effecttextures` 读取可选的投影画作。目录示例见下文。关闭「展柜投影」可以看到玻璃柜里的展品。缺少画作时自动显示玻璃柜。
-- [搏击竞技场](http://127.0.0.1:5190/?scene=m305) 默认从上层入口进入，也可以直接测试 [下层擂台](http://127.0.0.1:5190/?scene=m305&entry=ring) 或 [原始楼梯](http://127.0.0.1:5190/?scene=m305&entry=stairs)。更换起点会重新加载场景。两个楼层之间的电梯尚未实现。
+- [搏击竞技场](http://127.0.0.1:5190/?scene=m305) 默认从上层入口进入，也可以直接测试 [升降台前](http://127.0.0.1:5190/?scene=m305&entry=lift)、[下层擂台](http://127.0.0.1:5190/?scene=m305&entry=ring) 或 [原始楼梯](http://127.0.0.1:5190/?scene=m305&entry=stairs)。选择测试起点会重新加载场景，乘梯过程中保持同一场景。
+- 从上层入口沿中央楼梯下行，按右上角提示用 G 转动镜头，用 W 前往下一处路标。到升降台前，若平台不在本层，按 F 呼叫。走入发光圆环按 F 乘梯。到站后向前出梯，再沿桥前进，走金属坡道上擂台。G 只调整朝向，F 和 G 的提示按钮也可以点击。H 隐藏面板和指引。
+- `node test-lift.mjs` 从上层步行到擂台并返回，`node test-lift.mjs --call` 从下层验证呼梯与空井防护。`node test-lift.mjs --video --roundtrip` 录制完整往返到 `data/checks/lift-trip.mp4`。详见 [m305 资源与通行核查](dataservice/M305.md)。
 - m305 从同一 `environmentRoot` 读取 `Chap01_CloseView_ADV_Area_M305_01_Night.enviroProfile.V2Profile.json`。面板可切换夜间环境与直接 PBR 对照，调整曝光补偿和辉光。灯具局部补光、擂台两侧颜色、天空渐变、灯箱和屏幕画面为本地适配。缺少夜间配置时保留直接渲染。
 - 运行 `node test-footing.mjs`，在擂台对照蒙皮脚部顶点和可见擂台网格，检查 297 帧待机、步行、跑步、转身与起停过渡。可加 `--video` 录制 `data/checks/m305-motion.mp4`。
 - 服务模式下运行 `node test-srd-scenes.mjs`，对照 5290 布局检查浏览器中的实例、网格请求、材质回退、角色比例、展柜碰撞及两场景隔离。运行 `node capture-motion.mjs --museum --srd` 输出 `data/checks/srd-museum.mp4`。录像使用固定时间步长，需要 Chrome 和 FFmpeg。

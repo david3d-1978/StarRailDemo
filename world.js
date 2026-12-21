@@ -66,7 +66,7 @@ export async function loadWorld(scene,warn,report,renderer){
       const url=new URL(location.href)
       const entry=document.getElementById('arenaEntry')
       const requested=url.searchParams.get('entry')
-      entry.value=['stairs','ring'].includes(requested)?requested:'upper'
+      entry.value=['stairs','ring','lift'].includes(requested)?requested:'upper'
       entry.onchange=()=>{
         url.searchParams.set('entry',entry.value)
         location.href=url.href
@@ -75,9 +75,10 @@ export async function loadWorld(scene,warn,report,renderer){
       // Both alternative test entries use the same ground snapping as normal.
       if(entry.value==='upper'){
         srd.spawn.set(4.2,12,49)
-        config.yaw=-63
-        entryPitch=.115
+        config.yaw=0
+        entryPitch=.19
       }
+      if(entry.value==='lift')srd.spawn.set(14.78,6,79)
       if(entry.value==='ring'){
         srd.spawn.set(4.28,-22,152)
         entryPitch=-.035
@@ -116,6 +117,7 @@ export async function loadWorld(scene,warn,report,renderer){
       // museum-only dressing (atmosphere/SSR/reflector) gates on actual museum content
       museum:srd.museum,
       arena:config.sceneId==='m305',
+      lift:srd.layoutInfo?.lift,
       entryPitch,
       icon:config.icon,
       profiles:config.lighting?.profiles,

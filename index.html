@@ -28,6 +28,13 @@ input[type=checkbox]{accent-color:#84e2dd}
 #environment small{color:#b9d1e6}
 aside button{padding:6px 9px}
 body.clean aside,body.clean footer{display:none}
+#liftGuide{position:absolute;right:3%;top:7%;display:flex;align-items:center;gap:10px;background:#0c1c31ed;color:#fff;
+ border:1px solid #ffda9299;border-radius:8px;padding:8px 14px;font-size:14px}
+#liftGuide[hidden],body.clean #liftGuide{display:none}
+#liftGuide kbd{border:1px solid currentColor;border-radius:4px;padding:0 6px}
+#liftGuide[data-key="F"]{background:#133941ef;border-color:#82edd4}
+#liftGuide[data-key="F"] kbd{color:#82edd4}
+@media(max-width:720px){#liftGuide{top:auto;bottom:21%;max-width:88vw}}
 canvas{touch-action:none}
 footer{font-size:13px;padding:9px 16px;display:flex;gap:14px;flex-wrap:wrap;max-width:94%}
 kbd{font:600 12px system-ui;color:#ffd896}
@@ -45,7 +52,7 @@ kbd{font:600 12px system-ui;color:#ffd896}
 </details>
 <details hidden id="arenaEnvironment" open>
 <summary>竞技场光照</summary>
-<label>起点 <select id="arenaEntry" style="width:60%"><option value="upper">上层入口</option><option value="ring">下层擂台</option><option value="stairs">原始楼梯</option></select></label>
+<label>起点 <select id="arenaEntry" style="width:60%"><option value="upper">上层入口</option><option value="lift">升降台前</option><option value="ring">下层擂台</option><option value="stairs">原始楼梯</option></select></label>
 <label>夜间环境 <input id="arenaNight" type="checkbox" checked></label>
 <label>曝光补偿 <input id="arenaEV" type="range" min="-1.5" max="1.5" step=".05" value="0"></label>
 <label>辉光 <input id="arenaBloom" type="range" min="0" max="1" step=".01" value=".36"></label>
@@ -67,6 +74,7 @@ kbd{font:600 12px system-ui;color:#ffd896}
 <details id="slots"><summary>材质名称</summary><div id="names"></div></details>
 </details></aside>
 <footer><span><kbd>WASD</kbd> 移动</span><span id="gait"><kbd>Shift</kbd> 切换走跑 · 当前<span id="gaitName">跑步</span></span><span><kbd>Q / E</kbd> 转身</span><span><kbd>R</kbd> 镜头回正</span><span>拖动环绕 · 滚轮缩放</span><span><kbd>H</kbd> 隐藏界面</span></footer>
+<button hidden id="liftGuide"><kbd></kbd><span></span></button>
 <script type=importmap>{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/","three-mesh-bvh":"/bvh.js"}}</script>
 <script type=module src="main.js"></script>
 </html>

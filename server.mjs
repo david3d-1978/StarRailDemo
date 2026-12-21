@@ -33,6 +33,7 @@ pages.add('post.js')
 pages.add('srd.js')
 pages.add('srd-loader.js')
 pages.add('srd-scene.js')
+pages.add('arena-lift.js')
 pages.add('test-srd.html')
 let catalog,world
 export let animCache=new Map()

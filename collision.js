@@ -61,11 +61,17 @@ export class CollisionWorld{
     return far
   }
   ground(point,above=step,below=drop){
+    const support=this.support?.(point)
+    if(support!=null)return support>=point.y-below&&support<=point.y+above?support:-Infinity
     this.ray.origin.copy(point).y+=above
     let height=-Infinity
     for(const tree of this.trees){
       const hit=tree.raycastFirst(this.ray,T.DoubleSide,0,above+below)
       if(hit&&Math.abs(hit.face.normal.y)>=slope)height=Math.max(height,hit.point.y)
+      // A narrow bevel can be the first hit above an otherwise continuous
+      // deck. Inspect lower hits only for that tree, within the same step limit.
+      else if(hit)for(const h of tree.raycast(this.ray,T.DoubleSide,0,above+below))
+        if(Math.abs(h.face.normal.y)>=slope)height=Math.max(height,h.point.y)
     }
     return height
   }

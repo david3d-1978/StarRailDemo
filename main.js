@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {Locomotion,movementClips} from './movement.js'
+import {Locomotion,movementClips,wrap} from './movement.js'
 import {FollowCamera} from './camera.js'
 import {loadCharacter} from './loader.js'
 import {characterShader} from './toon.js'
@@ -120,6 +120,28 @@ async function init(){
  const height=model.userData.visibleHeight??new T.Box3().setFromObject(model,true).getSize(new T.Vector3()).y
  const player=new Locomotion(model,clips,world)
  const camera=new FollowCamera(cam,r.domElement,model,height,obstacles,world?.collision,world?.entryPitch)
+ const lift=world?.lift,guide=$('liftGuide')
+ function interact(code){
+   if(!lift||lift.moving||paused)return
+   const cue=lift.guide(model.position)
+   if(code!==cue.key)return
+   if(camera.portrait)camera.reset()
+   if(code==='G'){
+     camera.centering=false
+     camera.targetYaw=camera.yaw+wrap(cue.yaw-Math.PI-camera.yaw)
+     camera.targetPitch=.23
+   }else if(code==='F'){
+     automatic()
+     turn=0
+     keys.clear()
+     lift.activate(player,camera)
+   }
+ }
+ if(lift){
+   lift.reset()
+   guide.hidden=false
+   guide.onclick=()=>interact(guide.dataset.key)
+ }
  function automatic(){
    select.value=''
    select.onchange()
@@ -129,6 +151,7 @@ async function init(){
    keys.clear()
    turn=0
    player.reset()
+   lift?.reset()
    camera.reset()
    $('portrait').textContent='近景'
  }
@@ -154,6 +177,7 @@ async function init(){
  if(shader)toggleStyle()
  window.onkeydown=e=>{
    if(e.altKey||e.ctrlKey||e.metaKey||e.repeat)return
+   if(e.code==='KeyF'||e.code==='KeyG'){interact(e.code.slice(3));return}
    if(e.code==='ShiftLeft'||e.code==='ShiftRight'){
      if(clips.run){run=!run;showGait()}
      return
@@ -178,8 +202,20 @@ async function init(){
  const dt=Math.min(.05,Math.max(0,(t-last)/1000));last=t
  if(!paused){
    direction.set(keys.has('KeyD')-keys.has('KeyA'),0,keys.has('KeyS')-keys.has('KeyW')).normalize().applyAxisAngle(up,camera.yaw)
-   player.update(dt,{direction,turn,run,preview:preview||(manual&&clips.walk)})
+   const riding=lift?.riding
+   player.update(dt,riding?{direction:zero,run:false}:{direction,turn,run,preview:preview||(manual&&clips.walk)})
+   lift?.advance(dt,player,camera)
    turn=0
+ }
+ if(lift){
+   const {key='',text}=lift.guide(model.position)
+   const label=key==='G'?'看向'+text:text
+   guide.dataset.key=key
+   guide.dataset.state=lift.riding?'riding':lift.moving?'calling':'ready'
+   guide.disabled=!key||paused
+   guide.firstElementChild.hidden=!key
+   if(guide.firstElementChild.textContent!==key)guide.firstElementChild.textContent=key
+   if(guide.lastElementChild.textContent!==label)guide.lastElementChild.textContent=label
  }
  model.alignFeet?.(world?.collision?.ringSurface)
  if(world){

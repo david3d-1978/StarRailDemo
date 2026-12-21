@@ -4,6 +4,7 @@ import {environmentMaterial,packedMaterial,splitStairs,stairMaterial,installRefl
 import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {bakeCollision} from './collision.js'
+import {arenaLift} from './arena-lift.js'
 
 // Scene loading for data-service manifests (type 'scene').
 // Server provides world-space static meshes + real material data;
@@ -710,6 +711,14 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
   await Promise.all(Object.entries(layout.assets).map(async([stem,a])=>{
     try{
       const t=await loadPart({...a,name:stem,collider:/collider/i.test(stem)})
+      // These prefabs replace the FBX author's root pose with the layout pose.
+      // Applying both offsets displaces Minebox_03 by 8.88 m. Only the root
+      // changes, never mesh-local child transforms or the separate lift.
+      if(layout.scene==='m305'&&/^chap01_(?:prop_(?:minebox_0[13]|carton_01|underironplate_02|under_poster_18|understeelframe_01)|bd_under_furnacedome)_lod0$/.test(stem)){
+        const authored=t.root.children[0]
+        authored.position.setScalar(0)
+        authored.quaternion.identity()
+      }
       templates.set(stem,t)
     }catch(e){warn('布局资产失败 '+stem+' '+e.message)}
   }))
@@ -768,7 +777,12 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
     })
   }
   if(museum)await illuminateMuseum(group,scene,config.exhibitArt||{},warn)
-  return {group,count}
+  let lift
+  if(layout.scene==='m305'&&layout.lift&&collision){
+    const car=await loadPart(layout.lift)
+    lift=arenaLift(scene,collision,group,layout.lift.landing,car)
+  }
+  return {group,count,lift}
 }
 
 // Streaming world loader mirroring world.js semantics, consuming service scene manifests.
