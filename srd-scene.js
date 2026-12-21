@@ -33,6 +33,87 @@ const slotOf=name=>{
   return 'trim'
 }
 
+// SRD keeps metalness in albedo A and polish in normal A. The Special
+// texture is linear: R drives emission, A provides the cutout for wire mesh.
+function arenaMaterial(name,data,def,map,normal,special,room){
+  const fl=def.floats||{},co=def.colors||{}
+  const m=mat(0xffffff,0,.6)
+  m.map=map
+  m.normalMap=normal
+  m.normalScale.setScalar(.78)
+  if(data.tint)m.color.setRGB(data.tint.r,data.tint.g,data.tint.b)
+  m.color.multiplyScalar(Math.min(data.albedo,1.45))
+  const glow=fl._EmissionIntensityNight??fl._EmissionIntensity??0
+  const light=/lamp|spotlight/i.test(name)
+  const gain=light?Math.min(4.5,glow*.65):Math.min(1.45,glow*.12)
+  if(/poster|largesign|billboard_01a/i.test(name)){
+    m.emissiveMap=map
+    m.emissive.setRGB(.57,.48,.42)
+  }
+  const emission=new T.Color().fromArray(co._EmissionColorNight||co._EmissionColor||[1,.78,.48])
+  const cut=fl._AlphaTest_On||/ironnet|wirerack|poster/i.test(name)
+  if(/glass/i.test(name)){
+    m.transparent=true;m.opacity=.23;m.depthWrite=false
+  }
+  const rack=/bds_wirerack_11/i.test(name)
+  m.customProgramCacheKey=()=>'arena-pbr-'+Boolean(special)+'-'+rack
+  m.onBeforeCompile=shader=>{
+    Object.assign(shader.uniforms,{
+      arenaMask:{value:special},arenaGain:{value:new T.Vector2(data.metal,data.smoothness)},
+      arenaThreshold:{value:cut?fl._AlphaClipThr??.4:0},nightWeight:room.nightWeight,
+      radiance:{value:emission.clone().multiplyScalar(gain)},
+      lampCore:{value:light ? .46 : 0},
+    })
+    if(special)shader.defines.ARENA_MASK=1
+    if(rack)shader.defines.RACK_BANDS=1
+    shader.fragmentShader=`
+      uniform vec2 arenaGain;
+      uniform vec3 radiance;
+      uniform sampler2D arenaMask;
+      uniform float arenaThreshold,nightWeight,lampCore;
+    `+shader.fragmentShader
+      .replace('#include <roughnessmap_fragment>',`
+        float roughnessFactor=roughness;
+        #ifdef USE_NORMALMAP
+          float polish=texture2D(normalMap,vNormalMapUv).a*arenaGain.y;
+          roughnessFactor=clamp(1.-polish*.81,.31,.96);
+        #endif
+      `)
+      .replace('#include <metalnessmap_fragment>',`
+        float metalnessFactor=clamp(diffuseColor.a*arenaGain.x,0.,.85);
+        diffuseColor.a=opacity;
+        #ifdef RACK_BANDS
+          // The rack atlas has saturated paint swatches. Tone the bands to
+          // match the brass fixtures without recolouring nearby pipework.
+          vec3 c=diffuseColor.rgb;
+          float paint=smoothstep(.28,.52,max(c.g-max(c.r,c.b),min(c.r,c.b)-c.g));
+          diffuseColor.rgb=mix(c,vec3(.48,.24,.085),paint);
+        #endif
+        #ifdef ARENA_MASK
+          vec4 mask=texture2D(arenaMask,vMapUv);
+          if(mask.a<arenaThreshold)discard;
+          totalEmissiveRadiance+=radiance*mask.r*nightWeight*(diffuseColor.rgb+lampCore);
+        #endif
+      `)
+  }
+  return m
+}
+
+// Verified LOD atlases have UVs specific to the combined mesh. A prefab's
+// individual high-detail renderer slots can refer to a different UV layout.
+function arenaBinding(base,part,index,materials){
+  const exact=part.mat?.toLowerCase().replace(/^m_/,'')===base+'_lod'
+  const slot=part.mats?.[index]
+  const valid=n=>materials[n]?.map?.url&&!/snow|aovmat|pattem/i.test(n)&&
+    !/grd_snow|pattem/i.test(materials[n].map.name||'')
+  if(base==='chap01_grd_m305_01'&&index===0&&valid(slot))return slot
+  if(exact&&valid(part.mat))return part.mat
+  if(/walllamp/.test(base)&&valid(part.mat))return part.mat
+  if(valid(slot))return slot
+  if(valid(part.mat))return part.mat
+  return null
+}
+
 function museumScene(config){
   const id=config.sceneId??config.layout?.scene
   return id?id==='museum':config.parts?.some(p=>/int_museum/i.test(p.name))??false
@@ -42,13 +123,18 @@ export function createSrdSceneLoader(config,warn,scene){
   // museum hall treatments (vault/pool/wash/marble inlay) only apply to the museum;
   // other scenes render straight PBR with the game's own packed-channel values
   const isMuseumScene=museumScene(config)
+  const arena=config.sceneId==='m305'||config.layout?.scene==='m305'
   const texCache=new Map()
   async function tex(ref,srgb){
     if(!ref?.url)return null
-    const key=ref.url+(srgb?":color":":data")
+    const key=[ref.url,srgb,ref.scale,ref.offset].join(':')
     if(!texCache.has(key))texCache.set(key,(async()=>{
       const buf=await (await get(ref.url)).arrayBuffer()
-      return buildTexture(buf,{srgb})
+      const texture=buildTexture(buf,{srgb})
+      texture.wrapS=texture.wrapT=T.RepeatWrapping
+      if(ref.scale)texture.repeat.fromArray(ref.scale)
+      if(ref.offset)texture.offset.fromArray(ref.offset)
+      return texture
     })().catch(e=>{warn('贴图失败 '+e.message);return null}))
     return texCache.get(key)
   }
@@ -132,8 +218,10 @@ export function createSrdSceneLoader(config,warn,scene){
           m.emissiveMap=map
           m.emissive.setRGB(.38,.33,.30)
         }
+      }else if(arena&&map){
+        const special=await tex(def.specialmap,false)
+        m=arenaMaterial(name,data,def,map,normal,special,uniforms)
       }else{
-        // Keep the arena on its existing direct PBR path.
         const rough={stone:.36,cool:.85,warm:.86,wood:.55,ceiling:.63,panels:.48,trim:.31,roof:.52,sign:.54,glass:.1}
         m=mat(({stone:0x99afbd,cool:0xabc1db,warm:0xccaa94})[slot]??0xffffff,0,rough[slot]??.62)
         if(data.tint)m.color.setRGB(data.tint.r,data.tint.g,data.tint.b)
@@ -176,6 +264,62 @@ export function createSrdSceneLoader(config,warn,scene){
         (!isMuseumScene&&keys.find(k=>k.toLowerCase().includes(base.replace(/^chap01_/,''))))
       const mats=await Promise.all([mesh.material].flat().map(async (fallback,i)=>{
         const bound=part.mats?.[i]||mesh.userData.materialNames[i]
+        if(arena){
+          const monitor=base.endsWith('trivisionbillboard')
+          if(monitor||(base.endsWith('billboard_01b')&&i===1)){
+            // SRD includes the static screen-off texture, but no video feed.
+            // Use both halves of the arena's actual red/blue fight poster atlas.
+            const poster=config.materials.M_Chap01_MiniProp_Poster_01a?.map
+            if(poster)return unique('@arena:poster:'+monitor,async()=>{
+              const map=await tex(poster,true)
+              const screen=new T.MeshBasicMaterial({map,side:T.DoubleSide,toneMapped:false})
+              screen.name=monitor?'ArenaDisplay':'ArenaPoster'
+              screen.userData.arenaFallback=true
+              screen.customProgramCacheKey=()=>screen.name
+              if(monitor)screen.defines={WIDE_PANEL:1}
+              screen.onBeforeCompile=shader=>{
+                shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`
+                  #ifdef WIDE_PANEL
+                    vec2 panel=vMapUv;
+                    float side=step(.5,panel.x);
+                    vec2 posterUV=vec2(fract(panel.x*2.),panel.y);
+                    posterUV.x=(posterUV.x-.5)*1.38+.5;
+                  #else
+                    vec2 panel=(vMapUv-vec2(.53,.03))/vec2(.44,.94);
+                    float side=0.;
+                    vec2 posterUV=panel;
+                  #endif
+                  vec3 team=mix(vec3(.69,.059,.02),vec3(.025,.26,.74),side);
+                  vec2 edge=abs(posterUV-.5);
+                  vec2 uv=vec2(.5*(clamp(posterUV.x,.035,.965)+side),.285+.68*panel.y);
+                  vec3 printColor=texture2D(map,uv).rgb;
+                  vec3 leds=mix(printColor*1.58+team*.13,team*.43,smoothstep(.45,.51,edge.x));
+                  leds+=team*1.8*smoothstep(.473,.48,edge.y);
+                  diffuseColor.rgb=leds*(.96+.04*cos(480.*panel.y));
+                `)
+              }
+              return screen
+            })
+          }
+          // Long rail strips tile outside the equipment atlas on the second slot.
+          const rail=base.endsWith('bds_wirerack_11')&&i===1&&!part.mats?.[i]
+          const chosen=!rail&&arenaBinding(base,part,i,config.materials)
+          if(chosen)return materialFor(chosen)
+          if(config.materials?.[bound]?.map&&!/snow|pattem/i.test(bound))return materialFor(bound)
+          // Reuse the stand atlas for identical wall UV ranges. For missing
+          // base materials prefer neutral finishes over unrelated colour atlases.
+          const stand='M_Chap01_BD_M305_bleachers_01_Lod'
+          if(base.endsWith('arch_m305_wall_01')&&i!==1&&config.materials[stand]?.map)return materialFor(stand)
+          const id=/coin/.test(base)?'brass':/minebox/.test(base)&&i===0?'wood':
+            /bd_under_1/.test(base)?'facade':/lamp/.test(base)?'lamp':'steel'
+          return unique('@arena:'+id,()=>{
+            const m=mat(({brass:0xba8539,wood:0x815742,steel:0x575669,facade:0x846868,lamp:0x816d60})[id],
+              id==='facade'||id==='wood' ? .05 : .42,.56)
+            m.name='arena-'+id
+            m.userData.arenaFallback=true
+            return finish(m)
+          })
+        }
         if(bound&&config.materials?.[bound])return materialFor(bound)
         const slot=slots?.[i]
         if(isMuseumScene){
@@ -559,6 +703,7 @@ async function illuminateMuseum(group,scene,slides,warn){
 export async function loadSrdLayoutInstances(layout,config,scene,warn,collision){
   const {loadPart}=createSrdSceneLoader(config,warn,scene)
   const museum=museumScene(config)
+  const mirrored=museum||layout.scene==='m305'
   const group=new T.Group()
   group.name='srd_layout'
   const templates=new Map()
@@ -575,11 +720,13 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
     if(!t)continue
     const clone=t.root.clone(true)
     clone.position.fromArray(inst.pos)
-    // Museum design poses are in Unity space. The converted architecture
+    // Chapter 01 design poses are in Unity space. The converted architecture
     // and airwall vertices already have their X axis mirrored.
-    if(museum)clone.position.x*=-1
-    if(inst.rotY)clone.rotation.y=T.MathUtils.degToRad(inst.rotY)*(museum?-1:1)
+    if(mirrored)clone.position.x*=-1
+    clone.rotation.order='YXZ'
+    if(inst.rotY)clone.rotation.y=T.MathUtils.degToRad(inst.rotY)*(mirrored?-1:1)
     if(inst.rotX)clone.rotation.x=T.MathUtils.degToRad(inst.rotX)
+    if(inst.rotZ)clone.rotation.z=T.MathUtils.degToRad(inst.rotZ)*(mirrored?-1:1)
     if(inst.scale)clone.scale.fromArray(inst.scale)
     clone.userData.layoutAsset=inst.a
     clone.updateMatrixWorld(true)
@@ -609,6 +756,11 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
     // visible ground truth: walking surfaces baked from visible ground meshes
     group.traverse(o=>{
       if(!o.isMesh||!o.visible)return
+      if(layout.scene==='m305'&&/bdp_boxingring_01/i.test(o.name)&&o.matrixWorld.elements[13]<0){
+        // The collision proxy floats a few centimetres above the curved ring.
+        // Keep that proxy for movement and sample the actual canvas for feet.
+        collision.ringSurface=bakeCollision(o)
+      }
       if(!/grd|floor|ground|bleacher/i.test(o.name))return
       if(o.userData._layoutBaked)return
       o.userData._layoutBaked=true
@@ -624,6 +776,7 @@ export async function loadSrdWorld(config,scene,warn,report,collision,renderer){
   const {loadPart}=createSrdSceneLoader(config,warn,scene)
   // shared atmosphere uniforms + base environment (same as gallery export path)
   scene.userData.roomUniforms={
+    nightWeight:{value:1},
     distanceMist:{value:new T.Vector4(0,1,0,0)},verticalMist:{value:new T.Vector4(0,1,0,0)},
     mistHeight:{value:new T.Vector2(0,1)},surfaceScale:{value:new T.Vector2(1,1)},
     upperMist:{value:new T.Color()},lowerMist:{value:new T.Color()}

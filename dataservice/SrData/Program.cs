@@ -67,12 +67,14 @@ app.MapGet("/srd/blob/{hash}", (string hash) =>
 // identity (CAB-xxx) once loaded, which is the key externals use to reference them.
 // Built lazily per path-prefix, cached on disk so the scan cost is one-time.
 var cabMapCache = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+string CabMapPath(string prefix) => Path.Combine(cacheDir, "cabmap_" +
+    Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(prefix.ToLowerInvariant())))[..16] + ".json");
 
 // ensure the CAB reverse map for a container path prefix is built (disk-cached after first scan)
 void EnsureCabMap(string prefix)
 {
     if (cabMapCache.ContainsKey(prefix)) return;
-    var cacheFile = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "data", "srd-cache", "cabmap_" + prefix.GetHashCode().ToString("x8") + ".json"));
+    var cacheFile = CabMapPath(prefix);
     if (File.Exists(cacheFile))
     {
         var disk = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(cacheFile))!;
@@ -112,8 +114,7 @@ app.MapGet("/srd/debug/cabmap", (string prefix) =>
 {
     try
     {
-        var cacheFile = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "data", "srd-cache", "cabmap_" + prefix.GetHashCode().ToString("x8") + ".json");
-        cacheFile = Path.GetFullPath(cacheFile);
+        var cacheFile = CabMapPath(prefix);
         if (cabMapCache.TryGetValue(prefix, out var existing))
             return Results.Json(new { entries = existing.Count, cached = true });
         if (File.Exists(cacheFile))
@@ -847,7 +848,8 @@ object AssembleScene(
 app.MapGet("/srd/layout/{id}", (string id) =>
 {
     var sw = System.Diagnostics.Stopwatch.StartNew();
-    var cacheFile = Path.Combine(cacheDir, "manifest_layout_" + id + ".json");
+    var arena = id == "m305";
+    var cacheFile = Path.Combine(cacheDir, "manifest_layout_" + id + (arena ? "_v3" : "") + ".json");
     if (File.Exists(cacheFile))
         return Results.Text(File.ReadAllText(cacheFile), "application/json");
     try
@@ -921,6 +923,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                 pos = new[] { p.px, p.py, p.pz },
                 rotY = p.rotY == 0 ? (float?)null : p.rotY,
                 rotX = p.rotX == 0 ? (float?)null : p.rotX,
+                rotZ = p.rotZ == 0 ? (float?)null : p.rotZ,
                 scale = (p.sx == 1 && p.sy == 1 && p.sz == 1) ? (float[]?)null : new[] { p.sx, p.sy, p.sz },
                 layer = p.layer,
             });
@@ -951,6 +954,12 @@ app.MapGet("/srd/layout/{id}", (string id) =>
             {
                 var mstem = Path.GetFileNameWithoutExtension(mc).ToLowerInvariant();
                 var mcore = mstem.StartsWith("m_") ? mstem[2..] : mstem;
+                if (arena)
+                {
+                    if (mcore.Contains("aovmat") || mcore.Contains("_snow") || mcore.Contains("pattem")) continue;
+                    if (mcore == core || mcore == core + "_lod") return mc;
+                    if (core == "chap01_bd_under" || core == "chap01_prop") continue;
+                }
                 if (mcore.Length < minLen) continue;
                 if (core.StartsWith(mcore, StringComparison.OrdinalIgnoreCase) || mcore.StartsWith(core, StringComparison.OrdinalIgnoreCase))
                     if (mcore.Length > bestLen) { bestLen = mcore.Length; best = mc; }
@@ -961,6 +970,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
         {
             var core = CoreOf(stem);
             string? best = MatchMat(core, 8);
+            if (arena && core == "chap01_bdp_grab_01") best = MatchMat("chap01_prop_grab_01", 8);
             if (best == null)
             {
                 // degrade: iteratively strip trailing variant tokens then retry
@@ -991,6 +1001,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                             {
                                 var mstem = Path.GetFileNameWithoutExtension(mc).ToLowerInvariant();
                                 if (!mstem.Contains(tail, StringComparison.OrdinalIgnoreCase)) continue;
+                                if (arena && (mstem.Contains("aovmat") || mstem.Contains("_snow") || mstem.Contains("pattem"))) continue;
                                 var score = mstem.Length;
                                 // digit agreement: material carries the same trailing variant number
                                 if (digitPart.Length > 0 && mstem.Contains(digitPart)) score += 100;
@@ -1039,6 +1050,9 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                     foreach (var go in f5.Objects.OfType<GameObject>())
                     {
                         if (go.m_MeshRenderer == null) continue;
+                        // One prefab bundle may contain unrelated renderers. Do not bind
+                        // the largest sibling's materials to an arena mesh.
+                        if (arena && !CoreOf(go.m_Name.ToLowerInvariant()).Equals(CoreOf(stem), StringComparison.OrdinalIgnoreCase)) continue;
                         if (bestGo == null || go.m_MeshRenderer.m_Materials.Count > bestGo.m_MeshRenderer!.m_Materials.Count)
                             bestGo = go;
                     }
@@ -1146,6 +1160,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
             foreach (var m in matObjs)
             {
                 var entry = new Dictionary<string, object>();
+                var priority = new Dictionary<string, int>();
                 foreach (var te in m.m_SavedProperties.m_TexEnvs)
                 {
                     // texture object refs usually don't resolve cross-bundle here; match by env key heuristics
@@ -1162,8 +1177,25 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                     }
                     var h = TexBlob(tname);
                     if (h == null) continue;
-                    var r = new { url = "/srd/blob/" + h, type = "texture" };
                     var key2 = te.Key.ToLowerInvariant();
+                    if (arena)
+                    {
+                        var slot = key2.Contains("albedo") || key2 is "_maintex" or "_basemap" ? "map"
+                            : key2.Contains("normal") ? "normal" : key2.TrimStart('_');
+                        // Preserve the primary PBR pair even if snow/detail is serialized last.
+                        var overlay = key2.Contains("snow") || key2.Contains("detail") ||
+                            tname!.Contains("_Grd_Snow_", StringComparison.OrdinalIgnoreCase);
+                        if (overlay && (slot == "map" || slot == "normal")) continue;
+                        var score = key2 is "_packalbedometal" or "_packnormalsmooth" or "_packalbedometalmap" or "_packnormalsmoothmap" ? 3 :
+                            key2.EndsWith("2") || key2.EndsWith("3") ? 1 : 2;
+                        if (priority.GetValueOrDefault(slot) >= score) continue;
+                        priority[slot] = score;
+                        entry[slot] = new { url = "/srd/blob/" + h, type = "texture", name = tname, property = te.Key,
+                            scale = new[] { te.Value.m_Scale.X, te.Value.m_Scale.Y },
+                            offset = new[] { te.Value.m_Offset.X, te.Value.m_Offset.Y } };
+                        continue;
+                    }
+                    var r = new { url = "/srd/blob/" + h, type = "texture" };
                     if (key2.Contains("albedo") || key2 == "_maintex" || key2 == "_basemap") entry["map"] = r;
                     else if (key2.Contains("normal")) entry["normal"] = r;
                     else entry[key2.TrimStart('_')] = r;

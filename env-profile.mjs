@@ -37,7 +37,7 @@ export function parseProfile(data){
   const f=values('floatPropertyDatas','SceneLightIntensity MainLightIntensity AmbientIntensity FogNear FogFar FogDensity HeightFogBaseHeight HeightFogRange HeightFogDensity HeightFogFogNear HeightFogFogFar Exposure DiffuseScale SpecScale GlobalReflectionCubeIntensity RefProbeBlendWeight SSRIntensity SSRProbeAdd SSRRoughnessBias ShadowStrength LevelShadow LevelMid LevelHighLight EmissionWeight',v=>Number.isFinite(v)?v:null)
   const v=values('Vector4PropertyDatas','SceneLightColor SceneLightDir MainLightColor MainLightDir FogColor HeightFogColor LevelShadowColor LevelHighLightColor',xyz)
   const b=values('boolPropertyDatas','ENABLE_FOG EnableMainLightShadow LEVEL_ADJUST_ON InDoor',v=>typeof v==='boolean'?v:null)
-  const g=values('gradientPropertyDatas','AmbientColor FogColor HeightFogColor',gradient)
+  const g=values('gradientPropertyDatas','AmbientColor FogColor HeightFogColor GradientColor',gradient)
   if(!v.MainLightDir||!v.SceneLightDir||!v.MainLightColor||!v.SceneLightColor||!g.AmbientColor||
     f.AmbientIntensity==null||f.MainLightIntensity==null||f.SceneLightIntensity==null||
     f.FogDensity==null||!(f.FogFar>f.FogNear)||(!v.FogColor&&!g.FogColor)){
@@ -46,20 +46,23 @@ export function parseProfile(data){
   return {f,v,b,g}
 }
 
-export async function environmentProfiles(root){
+export async function environmentProfiles(root,sceneId='museum'){
   const result={profiles:[],warnings:[]}
-  if(!root)return result
+  const arena=sceneId==='m305'
+  if(!root&&!arena)return result
+  root??='./data/scene/export_env_art/assets/asbres/stages/outputs/chapter01/enviroprofile'
   let base
   try{base=await realpath(resolve(root))}
   catch{result.warnings.push('环境目录无法读取，使用手调预设');return result}
-  for(const [id,area,label] of profiles){
+  const sources=arena?[['m305','Area_M305_01_Night','搏击竞技场 · 夜晚']]:profiles
+  for(const [id,area,label] of sources){
     const file='Chap01_CloseView_ADV_'+area+'.enviroProfile.V2Profile.json'
     try{
       const path=await checkedPath(base,{path:resolve(base,file)})
       const data=JSON.parse((await readFile(path,'utf8')).replace(/^\uFEFF/,''))
       result.profiles.push({id,label,file,...parseProfile(data)})
     }catch(e){
-      if(id==='museum'||e.code!=='ENOENT')result.warnings.push(label+' 环境配置不完整，已跳过')
+      if(arena||id==='museum'||e.code!=='ENOENT')result.warnings.push(label+' 环境配置不完整，已跳过')
     }
   }
   return result

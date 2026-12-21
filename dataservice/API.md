@@ -16,7 +16,7 @@
 
 ### GET /srd/layout/{id}
 **权威布局清单**（设计数据驱动）：
-- `instances[]`：`{a:资产stem, pos:[x,y,z], rotY/rotX(度), scale[3], layer}` 世界空间
+- `instances[]` 包含 `a`、`pos`、`rotY`、`rotX`、可选的 `rotZ`、`scale` 和 `layer`。旋转为角度，缺省为零。
 - `assets{stem}`：`{mesh:blob URL, container, mat:回退材质名, mats:逐槽材质名数组(优先)}`
 - `materials{name}`：`{map/normal:贴图blob引用, colors, floats}`——真实纹理引用（externals 三级解析）
 - 数据源：`data/layout/<scene>/blocks/*.json`（vendored 自 Dimbreath repo）
@@ -55,3 +55,10 @@
 - 当前博物馆的设计坐标与已转换的静态结构、碰撞网格在 X 轴上互为镜像。网页端对博物馆实例的 X 和绕 Y 轴角度取反，保留出生点及网格顶点。若以后服务端统一了坐标，需要同步移除此转换。
 - `mats` 的有效槽优先。未提供逐槽绑定时，博物馆按建筑材质表、展柜玻璃等已核实的槽位和 `mat` 解析。缺少映射的特定展品和家具使用本地材质，标记为 `material.userData.museumFallback`。其余无绑定物件可能不可见。
 - `lighting` 和 `exhibitArt` 是网页服务对博物馆添加的本地可选字段。展柜投影从已提供的 PNG 读取，依照实际展柜边界布置，不会修改 5290 布局或写回缓存。
+
+## m305 布局与夜间渲染
+
+- 布局缓存使用 `manifest_layout_m305_v3.json`，保留旧文件。材质贴图引用增加了 `name`、`property`、`scale` 和 `offset`。CAB 映射缓存按规范化前缀生成稳定的文件名，服务重启后可复用。
+- 解析时过滤雪层、遮蔽代理和图案遮罩，避免它们覆盖基础贴图。优先选用同名 LOD 图集，保留能匹配渲染器的逐槽引用。网页端按图集 UV 处理合并模型，石铺地面优先使用逐槽材质。铁网和灯具的 Special 贴图分别提供 Alpha 镂空和 R 通道发光。
+- m305 同样将实例 X 坐标和绕 Y、Z 的角度取反，按 YXZ 顺序应用旋转。网页服务附加探索模式的夜间 V2 配置。前端不会使用展厅的反射平面或展柜灯光。
+- 未绑定材质的建筑、箱子等采用局部替代材质。大屏只有静态关屏贴图，客户端用服务提供的红蓝海报图集代替动态内容。可通过 `node test-srd-scenes.mjs` 查看有本地补充材质或完全不可见的非碰撞资产数。

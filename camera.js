@@ -5,7 +5,8 @@ const {clamp,damp}=T.MathUtils
 // Camera azimuth is the input reference. No automatic orbit around the
 // player during strafing: holding A/D must not steer the camera in a circle.
 export class FollowCamera{
-  constructor(camera,canvas,model,height,obstacles,collision=null){
+  constructor(camera,canvas,model,height,obstacles,collision=null,entryPitch=.195){
+    this.entryPitch=entryPitch
     this.camera=camera
     this.model=model
     this.collision=collision
@@ -43,7 +44,7 @@ export class FollowCamera{
     this.centering=false
     this.portrait=false
     this.yaw=this.targetYaw=this.model.rotation.y-Math.PI
-    this.pitch=this.targetPitch=.195
+    this.pitch=this.targetPitch=this.entryPitch
     this.radius=this.zoom=this.height*2.12
     this.arm=this.radius
     this.lead.setScalar(0)

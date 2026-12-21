@@ -1,7 +1,5 @@
 import * as T from 'three'
 import {buildModel,buildTexture,buildClip} from './srd.js'
-import {unityClip} from './animation.js'
-import {poseCompletion} from './pose.js'
 
 // Character assembly for data-service manifests (format 'srd/1').
 // Mirrors loader.js semantics: materials/toon/clip library/pivot scaling.
@@ -33,6 +31,55 @@ function resolver(nodes){
       return hit||null
     }
   }
+}
+
+// Sample the actual boot sole, including the toe and heel. Keep only the lowest
+// bind-pose vertex per small XZ cell so evaluating a pose stays cheap.
+export function soleSupport(body){
+  const v=new T.Vector3(),cells=new Map()
+  const point=i=>body.getVertexPosition(i,v).applyMatrix4(body.matrixWorld)
+  const total=body.geometry.attributes.position.count
+  let min=Infinity
+  for(let i=0;i<total;i++)min=Math.min(min,point(i).y)
+  for(let i=0;i<total;i++){
+    const {x,y,z}=point(i)
+    if(y>min+.105)continue
+    const key=Math.round(x*65)+','+Math.round(z*65)
+    if(!cells.has(key)||cells.get(key).y>y)cells.set(key,{i,y})
+  }
+  const ids=[...cells.values()].map(c=>c.i)
+  return ()=>{
+    let low=Infinity
+    for(const i of ids)low=Math.min(low,point(i).y)
+    return low
+  }
+}
+
+// Some shared locomotion clips use a different pelvis origin from StandBy.
+// Fit a constant vertical translation before blending. Using a low percentile
+// preserves the airborne phase of a run and ignores isolated toe penetrations.
+export function fitStride(root,clip,sole){
+  const pelvis=root.getObjectByName('Root_M')
+  const track=clip.tracks.find(t=>t.name===pelvis?.uuid+'.position')
+  if(!track||!sole||!clip.duration)return
+  const mixer=new T.AnimationMixer(root)
+  const samples=[],origin=new T.Vector3()
+  mixer.clipAction(clip).play()
+  try{
+    for(let k=0;k<20;k++){
+      mixer.setTime(k*clip.duration/20)
+      root.updateWorldMatrix(true,true)
+      const scale=root.matrixWorld.elements[5]
+      samples.push((sole()-root.getWorldPosition(origin).y)/scale)
+    }
+  }finally{
+    mixer.stopAllAction()
+    mixer.uncacheRoot(root)
+    root.updateWorldMatrix(true,true)
+  }
+  const delta=-samples.sort((a,b)=>a-b)[4]
+  if(!Number.isFinite(delta)||Math.abs(delta)>.35)return
+  for(let j=1;j<track.values.length;j+=3)track.values[j]+=delta
 }
 
 export async function loadSrdCharacter(config,warn){
@@ -106,36 +153,6 @@ export async function loadSrdCharacter(config,warn){
     }
   }
 
-  // clip library, same shape as loader.js clipLibrary.
-  // SR clips are ACL-compressed humanoid data and the upstream converter only
-  // yields accessory-bone tracks — so animation comes from the exported YAML
-  // pipeline (static art assets), while meshes/textures/materials stay direct-read.
-  // Main's static height above the model root: the converted rig carries an offset the
-  // game rig doesn't, so animated pelvis heights double-count it (floating character).
-  let mainLift=0
-  {
-    // "Main" collides with same-named non-bone nodes — anchor on Root_M (a bone,
-    // unique) and measure its bind-pose height above the model root: in the game rig
-    // that height is supplied entirely by the animation track, so the whole static
-    // part is lift to correct.
-    let rm=null
-    root.traverse(o=>{if(!rm&&o.isBone&&o.name==='Root_M')rm=o})
-    if(rm){
-      root.updateMatrixWorld(true)
-      const mw=new T.Vector3(),rw=new T.Vector3()
-      rm.getWorldPosition(mw)
-      root.getWorldPosition(rw)
-      // bind pelvis height minus what the animation will supply (~0.93 for march7):
-      // simpler and rig-agnostic — the structural surplus above the root IS the lift
-      let bone=rm.parent,lift=0
-      while(bone&&bone!==root){
-        if(!bone.isBone)lift+=bone.position.y
-        bone=bone.parent
-      }
-      mainLift=Math.max(0,lift)
-      if(typeof window!=="undefined")window.__mainLift=mainLift
-    }
-  }
   // clips come from SRD blobs: the server merges the shared body-type base layer
   // (main skeleton) with the character accessory layer into every clip.
   const library=[]
@@ -145,7 +162,8 @@ export async function loadSrdCharacter(config,warn){
       const buf=await (await get(ref.url)).arrayBuffer()
       // stops/turns/starts are one-shot transitions — zero their root motion entirely
       const oneshot=/stop|turn|start|reverse|_bs_/i.test(ref.name||'')
-      const {clip,missing}=buildClip(buf,resolve,oneshot?'zero':'linear',mainLift)
+      const {clip,missing}=buildClip(buf,resolve,oneshot?'zero':'linear')
+      if(/^(idle|walk|run|start|turn|reverse)/i.test(alias))fitStride(root,clip,sole)
       if(missing.length)warn(ref.name+' 跳过 '+missing.length+' 个未匹配节点 '+missing.slice(0,2).join(', '))
       return clip
     })().catch(error=>{cached=undefined;throw error})
@@ -170,6 +188,25 @@ export async function loadSrdCharacter(config,warn){
   pivot.position.copy(box.getCenter(new T.Vector3())).multiplyScalar(-scale)
   pivot.position.y=-box.min.y*scale
   model.userData.visibleHeight=height*scale
+  const body=meshes.find(m=>m.visible&&m.isSkinnedMesh&&m.name==='Body')
+  const sole=body&&root.getObjectByName('Ankle_L')&&soleSupport(body)
+  if(sole){
+    const rest=pivot.position.y
+    const ray=new T.Ray(new T.Vector3(),new T.Vector3(0,-1,0))
+    model.alignFeet=ringSurface=>{
+      pivot.position.y=rest
+      if(ringSurface){
+        ray.origin.copy(model.position).y+=.1
+        const contact=ringSurface.raycastFirst(ray,T.DoubleSide,0,.2)
+        if(contact)pivot.position.y+=contact.point.y-model.position.y
+      }
+      const surface=model.position.y+pivot.position.y-rest
+      model.updateMatrixWorld(true)
+      // Only resolve residual penetration during blends. Never move the
+      // collision capsule, camera target or an airborne foot down to the floor.
+      pivot.position.y+=T.MathUtils.clamp(surface-sole(),0,.09)
+    }
+  }
 
   return {model,title:config.displayName||'srd',library,choose}
 }

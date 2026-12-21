@@ -4,7 +4,7 @@ import {FollowCamera} from './camera.js'
 import {loadCharacter} from './loader.js'
 import {characterShader} from './toon.js'
 import {loadWorld} from './world.js'
-import {museumLighting} from './atmosphere.js'
+import {museumLighting,arenaLighting} from './atmosphere.js'
 const $=id=>document.getElementById(id)
 $('refresh').onclick=()=>location.reload()
 const warnings=new Set()
@@ -62,7 +62,8 @@ async function init(){
    if(scene.fog?.density===.032)scene.fog=null
    scene.add(sun.target)
  }
- const atmosphere=world?.museum?museumLighting(r,scene,sun,world.icon,world.profiles):null
+ const atmosphere=world?.museum?museumLighting(r,scene,sun,world.icon,world.profiles):
+   world?.arena?arenaLighting(r,scene,sun,world.profiles?.find(p=>p.id==='m305')):null
  const {model,title,library,choose}=await loadCharacter($('model'),warn)
  scene.add(model)
  window.__charModel=model
@@ -118,7 +119,7 @@ async function init(){
  model.updateMatrixWorld(true)
  const height=model.userData.visibleHeight??new T.Box3().setFromObject(model,true).getSize(new T.Vector3()).y
  const player=new Locomotion(model,clips,world)
- const camera=new FollowCamera(cam,r.domElement,model,height,obstacles,world?.collision)
+ const camera=new FollowCamera(cam,r.domElement,model,height,obstacles,world?.collision,world?.entryPitch)
  function automatic(){
    select.value=''
    select.onchange()
@@ -180,6 +181,7 @@ async function init(){
    player.update(dt,{direction,turn,run,preview:preview||(manual&&clips.walk)})
    turn=0
  }
+ model.alignFeet?.(world?.collision?.ringSurface)
  if(world){
    world.update(model.position,t)
    sun.position.sub(sun.target.position).add(model.position)

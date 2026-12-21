@@ -25,7 +25,7 @@ try{
       const scene=window.__scene,layout=scene.getObjectByName('srd_layout')
       const body=window.__charModel.getObjectsByProperty('name','Body').find(o=>o.isMesh)
       const cases=layout.children.filter(p=>p.userData.layoutAsset.endsWith('cabinet_03b'))
-      const invisible=new Set(),fallbacks=new Set()
+      const invisible=new Set(),fallbacks=new Set(),arenaFallbacks=new Set()
       for(const asset of layout.children){
         const id=asset.userData.layoutAsset
         if(/collider/i.test(id))continue
@@ -35,18 +35,19 @@ try{
           for(const m of [o.material].flat()){
             if(m.visible)drawn=true
             if(m.userData.museumFallback)fallbacks.add(id)
+            if(m.userData.arenaFallback)arenaFallbacks.add(id)
           }
         })
         if(!drawn)invisible.add(id)
       }
       return {count:layout.children.length,reflection:!!scene.getObjectByName('MarbleReflection'),
         walls:window.__collision.walls.size,cases:cases.map(p=>p.position.x),
-        invisible:[...invisible],fallbacks:[...fallbacks],
+        invisible:[...invisible],fallbacks:[...fallbacks],arenaFallbacks:[...arenaFallbacks],
         height:window.__charModel.userData.visibleHeight,
         toon:[body.material].flat().filter(m=>m.visible).every(m=>m.isShaderMaterial)}
     })
     console.log(id,info.count,'instances',info.walls,'wall meshes',errors.slice(0,2))
-    console.log('Hidden non-collider assets',info.invisible.length,'with local finishes',info.fallbacks.length)
+    console.log('Hidden non-collider assets',info.invisible.length,'with local finishes',info.fallbacks.length+info.arenaFallbacks.length)
     assert.equal(info.count,raw.instances.length)
     for(const {mesh} of Object.values(raw.assets))assert(requests.has(mesh),mesh)
     assert(info.toon&&info.height>1.5)
@@ -101,6 +102,16 @@ try{
       assert(Math.abs((await pos())[0]-2.15)<.05,'cabinet slide')
     }else{
       assert.equal(info.fallbacks.length,0)
+      assert.deepEqual(info.invisible,[])
+      assert.equal(manifest.lighting.profiles[0].id,'m305')
+      assert(await page.isChecked('#arenaNight'))
+      for(const [name,d] of Object.entries(manifest.materials)){
+        if(d.map?.name)assert(!/grd_snow|pattem/i.test(d.map.name),name)
+      }
+      await page.evaluate(()=>document.querySelector('#arenaNight').click())
+      assert(!baseline.equals(await frame('arena-direct')),'night lighting')
+      await page.evaluate(()=>document.querySelector('#arenaNight').click())
+      assert(baseline.equals(await frame()),'night lighting round trip')
       assert(await page.locator('#environment').isHidden())
       assert(![...requests].some(url=>url.startsWith('/art/')))
       assert(start.every(Number.isFinite))

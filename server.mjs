@@ -73,8 +73,10 @@ export const server=createServer(async(req,res)=>{
             manifest.materials={...manifest.materials,...materials}
           }
         }
+        if(sceneId==='museum'||sceneId==='m305'){
+          manifest.lighting=await environmentProfiles(config.environmentRoot,sceneId)
+        }
         if(sceneId==='museum'){
-          manifest.lighting=await environmentProfiles(config.environmentRoot)
           manifest.exhibitArt=await museumArt(config)
           manifest.icon=config.icon
         }

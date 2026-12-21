@@ -22,7 +22,7 @@ public sealed class LayoutAssembler
     {
         public string assetPath = "";
         public string stem = "";
-        public float px, py, pz, rotX, rotY, sx = 1, sy = 1, sz = 1;
+        public float px, py, pz, rotX, rotY, rotZ, sx = 1, sy = 1, sz = 1;
         public string layer = "";
         public string block = "";
     }
@@ -44,7 +44,7 @@ public sealed class LayoutAssembler
                 assetPath = assetPath,
                 stem = Path.GetFileNameWithoutExtension(assetPath).ToLowerInvariant(),
                 px = F("PosX"), py = F("PosY"), pz = F("PosZ"),
-                rotX = F("RotX"), rotY = F("RotY"),
+                rotX = F("RotX"), rotY = F("RotY"), rotZ = F("RotZ"),
                 sx = F("ScaleX", 1) == 0 ? 1 : F("ScaleX", 1),
                 sy = F("ScaleY", 1) == 0 ? 1 : F("ScaleY", 1),
                 sz = F("ScaleZ", 1) == 0 ? 1 : F("ScaleZ", 1),

@@ -111,6 +111,144 @@ function direction([pitch,yaw]){
   return new T.Vector3(Math.sin(y)*Math.cos(x),Math.sin(x),-Math.cos(y)*Math.cos(x)).normalize()
 }
 
+// Direct rendering comparison and the exported M305 exploration profile share
+// one SRD scene. Only a bounded pool of nearby practical lights is evaluated.
+export function arenaLighting(renderer,scene,sun,profile){
+  if(!profile)return null
+  const {f,v,b,g}=profile
+  const $=id=>document.getElementById(id)
+  const panel=$('arenaEnvironment')
+  panel.hidden=false
+  panel.title=profile.file
+  const hemi=scene.children.find(o=>o.isHemisphereLight)
+  const u=scene.userData.roomUniforms
+  const finish=museumPost(renderer,null)
+  const character=scene.userData.characterLight=new T.Color()
+  const fixtures=[]
+  const sky=new T.Mesh(new T.SphereGeometry(120,32,16),new T.ShaderMaterial({
+    side:T.BackSide,depthWrite:false,
+    uniforms:{
+      zenith:{value:sample(g.GradientColor||g.AmbientColor,.58)},
+      horizon:{value:sample(g.GradientColor||g.AmbientColor,.83)},
+      abyss:{value:sample(g.HeightFogColor||g.AmbientColor,.5)}
+    },
+    vertexShader:'varying vec3 dir;void main(){dir=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+    fragmentShader:`varying vec3 dir;uniform vec3 zenith,horizon,abyss;
+      void main(){
+        float altitude=normalize(dir).y;
+        vec3 rgb=mix(horizon*.54,zenith,smoothstep(-.12,.35,altitude));
+        rgb=mix(abyss*.42,rgb,smoothstep(-.57,-.12,altitude));
+        gl_FragColor=vec4(rgb,1.);
+      }`
+  }))
+  sky.renderOrder=-100
+  scene.add(sky)
+  const contact=contactShadow(scene)
+  const accents=[]
+  const pool=Array.from({length:6},()=>new T.PointLight(0xffaa64,0,10,2))
+  scene.add(sun.target,...pool)
+  for(const prop of scene.getObjectByName('srd_layout')?.children||[]){
+    if(/bdp_boxingring/i.test(prop.userData.layoutAsset)&&prop.position.y<0){
+      for(const sign of [-1,1]){
+        const light=new T.PointLight(sign>0?0xff6838:0x478bff,155,29,2)
+        light.position.copy(prop.position).add(new T.Vector3(sign*12,8,2))
+        scene.add(light)
+        accents.push(light)
+      }
+    }
+    if(!/prop_(?:streetlamp|walllamp|spotlight|billboard_01b|under_largesign)_?|snackcar/i.test(prop.userData.layoutAsset))continue
+    const box=new T.Box3().setFromObject(prop)
+    if(box.isEmpty())continue
+    const position=box.getCenter(new T.Vector3())
+    position.y=box.max.y-.2
+    const spot=/spotlight/i.test(prop.userData.layoutAsset)
+    position.add(new T.Vector3(0,0,.5).applyQuaternion(prop.quaternion))
+    const sign=/billboard|sign|snackcar/i.test(prop.userData.layoutAsset)
+    if(sign)position.y+=.4
+    fixtures.push({position,spot,sign,d:0})
+  }
+  const original=$('light').oninput
+  const key=direction(v.MainLightDir)
+  const angle=$('light').value
+  const active=()=>$('arenaNight').checked
+  $('light').oninput=()=>{
+    if(!active())return original()
+    const a=Number($('light').value),r=Math.hypot(key.x,key.z)
+    key.set(r*Math.cos(a),key.y,r*Math.sin(a))
+  }
+  function apply(){
+    const on=active()
+    $('arenaEV').disabled=$('arenaBloom').disabled=!on
+    u.nightWeight.value=on?f.EmissionWeight??1:0
+    scene.userData.characterKey=on?key:null
+    for(const light of pool)light.intensity=0
+    for(const light of accents)light.intensity=on?155:0
+    contact.visible=on
+    sky.visible=on
+    if(!on){
+      $('light').value=angle
+      original()
+      sun.color.set(0xffead0)
+      sun.intensity=2.4
+      hemi.color.set(0xfffaff)
+      hemi.groundColor.set(0xb6bcff)
+      hemi.intensity=1.65
+      character.set(0xffffff)
+      scene.fog.color.set(0x7086a1)
+      scene.fog.density=.012
+      scene.environmentIntensity=.42
+      u.distanceMist.value.w=0
+      u.surfaceScale.value.set(1,1)
+      return
+    }
+    $('light').value=Math.atan2(key.z,key.x)
+    character.fromArray(v.MainLightColor).multiplyScalar(f.MainLightIntensity)
+    sun.position.copy(direction(v.SceneLightDir)).multiplyScalar(27).add(sun.target.position)
+    sun.color.fromArray(v.SceneLightColor)
+    sun.intensity=Math.PI*f.SceneLightIntensity
+    sun.castShadow=b.EnableMainLightShadow!==false
+    sun.shadow.intensity=f.ShadowStrength??1
+    sun.shadow.bias=-.00015
+    sun.shadow.normalBias=.028
+    sun.shadow.camera.far=85
+    sun.shadow.camera.updateProjectionMatrix()
+    hemi.color.copy(sample(g.AmbientColor,0))
+    hemi.groundColor.copy(sample(g.AmbientColor,1))
+    hemi.intensity=Math.PI*f.AmbientIntensity
+    scene.environmentIntensity=.24*(f.RefProbeBlendWeight??.5)*(f.GlobalReflectionCubeIntensity??1)
+    scene.fog.density=0
+    const fog=(name)=>g[name]?sample(g[name],.5):new T.Color().fromArray(v[name]).convertSRGBToLinear()
+    u.upperMist.value.copy(fog('FogColor'))
+    u.lowerMist.value.copy(fog('HeightFogColor'))
+    scene.fog.color.copy(u.upperMist.value)
+    u.distanceMist.value.set(f.FogNear,f.FogFar-f.FogNear,b.ENABLE_FOG===false?0:f.FogDensity,1)
+    const near=f.HeightFogFogNear??0
+    u.verticalMist.value.set(near,Math.max(.01,(f.HeightFogFogFar??100)-near),b.ENABLE_FOG===false?0:f.HeightFogDensity??0,0)
+    u.mistHeight.value.set(f.HeightFogBaseHeight??0,f.HeightFogRange||1)
+    u.surfaceScale.value.set(f.DiffuseScale??1,f.SpecScale??1)
+  }
+  $('arenaNight').onchange=apply
+  apply()
+  const look={cool:.48,exposure:0}
+  return {render(view){
+    if(!active())return renderer.render(scene,view)
+    contact.position.copy(sun.target.position).y+=.023
+    sky.position.copy(view.position)
+    for(const item of fixtures)item.d=item.position.distanceToSquared(sun.target.position)
+    fixtures.sort((a,b)=>a.d-b.d)
+    for(let i=0;i<pool.length;i++){
+      const light=pool[i],item=fixtures[i]
+      if(!item){light.intensity=0;continue}
+      light.position.copy(item.position)
+      light.color.set(item.spot?0x87cfff:item.sign?0xff9651:0xffaa63)
+      light.distance=item.spot?22:14
+      light.intensity=(item.spot?90:item.sign?25:8)*(1-T.MathUtils.smoothstep(item.d,64,484))
+    }
+    look.exposure=(f.Exposure??0)+Number($('arenaEV').value)
+    finish(scene,view,look,profile,'ssr',Number($('arenaBloom').value),0,1)
+  }}
+}
+
 function contactShadow(scene){
   const shadow=new T.Mesh(new T.PlaneGeometry(1.24,.82),new T.ShaderMaterial({
     transparent:true,depthWrite:false,

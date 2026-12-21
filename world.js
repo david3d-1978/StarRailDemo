@@ -61,6 +61,28 @@ export async function loadWorld(scene,warn,report,renderer){
   if(config.format==='srd/1'&&config.type==='scene'){
     const collision=new CollisionWorld()
     const srd=await loadSrdWorld(config,scene,warn,report,collision,renderer)
+    let entryPitch
+    if(config.sceneId==='m305'){
+      const url=new URL(location.href)
+      const entry=document.getElementById('arenaEntry')
+      const requested=url.searchParams.get('entry')
+      entry.value=['stairs','ring'].includes(requested)?requested:'upper'
+      entry.onchange=()=>{
+        url.searchParams.set('entry',entry.value)
+        location.href=url.href
+      }
+      // The authored stair spawn sits inside the camera blocker on this map.
+      // Both alternative test entries use the same ground snapping as normal.
+      if(entry.value==='upper'){
+        srd.spawn.set(4.2,12,49)
+        config.yaw=-63
+        entryPitch=.115
+      }
+      if(entry.value==='ring'){
+        srd.spawn.set(4.28,-22,152)
+        entryPitch=-.035
+      }
+    }
     window.__collision=collision
     // spawn auto-correction: layout-driven scenes may have the authored spawn over void
     // or non-walkable collision. Spiral-scan outward for the nearest x/z where solid
@@ -93,6 +115,8 @@ export async function loadWorld(scene,warn,report,renderer){
       update:srd.update,
       // museum-only dressing (atmosphere/SSR/reflector) gates on actual museum content
       museum:srd.museum,
+      arena:config.sceneId==='m305',
+      entryPitch,
       icon:config.icon,
       profiles:config.lighting?.profiles,
     }
