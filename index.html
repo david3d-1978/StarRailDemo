@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>云海驿站 · 场景与角色</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#f5ffff;font:14px/1.8 system-ui;overflow:hidden;background:#152640}
+aside,footer{position:absolute;left:3%;background:#102449ed;border-radius:14px;padding:14px 20px}
+aside{top:5%;border-left:4px solid #ffc964;width:min(352px,94vw);max-height:80vh;overflow:auto;overflow-wrap:anywhere}
+footer{bottom:5%}b{letter-spacing:4px;font-size:20px}
+button,select{cursor:pointer;background:#c4fff4;border:none;border-radius:7px;padding:6px 10px;color:#133754}
+select{width:100%;margin:4px 0;background:#eef6ff}
+summary{cursor:pointer;color:#ace8ee}input{vertical-align:middle}
+#warning{color:#ffcc8e;white-space:pre-line;max-height:105px;overflow:auto}
+#stats,#slots{font-size:12px;margin:5px 0;color:#d0e1f1}
+#refresh{float:right;background:transparent;color:#ace8ee;padding-right:0}
+fieldset{margin:6px 0 0;padding:5px 0;border:0;border-top:1px solid #ffffff27}
+fieldset:disabled{opacity:.5}
+label{display:flex;align-items:center;justify-content:space-between;gap:10px}
+input[type=range]{flex:1;min-width:0;accent-color:#84e2dd}
+input[type=checkbox]{accent-color:#84e2dd}
+#portrait{background:#ffe2a6}
+#museumIcon{vertical-align:middle;width:29px;height:29px;margin-right:8px}
+#environment{border-top:1px solid #ffffff2b;padding-top:5px;margin-top:6px}
+#environment select{width:60%;background:#17375a;color:#ffdea0;border:1px solid #ffffff40}
+#environment small{color:#b9d1e6}
+aside button{padding:6px 9px}
+body.clean aside,body.clean footer{display:none}
+canvas{touch-action:none}
+footer{font-size:13px;padding:9px 16px;display:flex;gap:14px;flex-wrap:wrap;max-width:94%}
+kbd{font:600 12px system-ui;color:#ffd896}
+</style>
+<aside>
+<button id="refresh">重新读取 ↻</button><img id="museumIcon" hidden alt=""><b id="zone">云海驿站</b>　<small id="stream">07</small>
+<details hidden id="environment" open>
+<summary>展厅光照 <small id="profileSource">· 手调预设</small></summary>
+<label>环境<select id="lighting"><option value="blue">深蓝展厅</option><option value="day">暖昼展厅</option><option value="neutral">中性对照</option></select></label>
+<label>渲染方式<select id="pipeline"><option value="hybrid">SSR + 平面补全</option><option value="ssr">仅 SSR</option><option value="planar">仅平面反射</option><option value="classic">旧版对照</option></select></label>
+<label>颜色分级 <input type="range" min="0" max="1" step=".01" value="1" id="grading"></label>
+<label>辉光 <input type="range" min="0" max="1" step=".01" value=".42" id="bloom"></label>
+<label>地面反射 <input type="range" min="0" max=".6" step=".01" value=".28" id="reflection"></label>
+</details>
+<div id="info">读取资源中…</div>
+<select hidden id="model" aria-label="本地模型"></select>
+<div id="warning" role="status"></div>
+<details open><summary>角色检查</summary>
+<select id="clip" aria-label="预览动作"><option value="">自动 · 跟随移动</option></select>
+<div id="stats"></div>
+<button id="pause">暂停</button> <button id="walk">原地走</button> <button id="toon">卡通</button> <button id="reset">复位</button> <button id="portrait">近景</button>
+<label>光源方向 <input type=range id="light" min="-3.14" max="3.14" step=".01" value=".68"></label>
+<fieldset hidden id="styleControls">
+<label>冷暖色带 <input type=range id="warm" min="0" max="1" step=".01" value=".62"></label>
+<label>发丝高光 <input type=range id="gloss" min="0" max="2" step=".05" value="1"></label>
+<label>阴影强度 <input type=range id="shade" min="0" max="1.3" step=".05" value="1"></label>
+<label>角色描边 <input type=checkbox id="ink" checked></label>
+</fieldset>
+<details id="slots"><summary>材质名称</summary><div id="names"></div></details>
+</details></aside>
+<footer><span><kbd>WASD</kbd> 移动</span><span id="gait"><kbd>Shift</kbd> 切换走跑 · 当前<span id="gaitName">跑步</span></span><span><kbd>Q / E</kbd> 转身</span><span><kbd>R</kbd> 镜头回正</span><span>拖动环绕 · 滚轮缩放</span><span><kbd>H</kbd> 隐藏界面</span></footer>
+<script type=importmap>{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/","three-mesh-bvh":"/bvh.js"}}</script>
+<script type=module src="main.js"></script>
+</html>

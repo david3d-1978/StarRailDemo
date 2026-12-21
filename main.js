@@ -1,0 +1,198 @@
+import * as T from 'three'
+import {Locomotion,movementClips} from './movement.js'
+import {FollowCamera} from './camera.js'
+import {loadCharacter} from './loader.js'
+import {characterShader} from './toon.js'
+import {loadWorld} from './world.js'
+import {museumLighting} from './atmosphere.js'
+const $=id=>document.getElementById(id)
+$('refresh').onclick=()=>location.reload()
+const warnings=new Set()
+function warn(msg){
+ warnings.add(msg)
+ $('warning').textContent=[...warnings].join('\n')
+}
+async function init(){
+ const start=performance.now(),r=new T.WebGLRenderer({antialias:true}),scene=new T.Scene(),cam=new T.PerspectiveCamera(39,1,.025,140)
+ document.body.append(r.domElement)
+ r.shadowMap.enabled=true
+ window.onresize=()=>{
+  r.setPixelRatio(Math.min(2,Math.max(1.25,devicePixelRatio),Math.max(1,Math.sqrt(3600000/(innerWidth*innerHeight)))))
+  r.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()
+ }
+ onresize()
+ const obstacles=[]
+ scene.background=new T.Color(0xffe3cd)
+ scene.fog=new T.FogExp2(0xffe3cd,.032)
+ const sun=new T.DirectionalLight(0xffead0,2.4)
+ sun.castShadow=true
+ sun.shadow.mapSize.set(2048,2048)
+ Object.assign(sun.shadow.camera,{left:-18,right:18,top:18,bottom:-18})
+ sun.shadow.camera.updateProjectionMatrix()
+ sun.shadow.normalBias=.015
+ scene.add(sun,new T.HemisphereLight(0xfffaff,0xb6bcff,1.65))
+ $('light').oninput=()=>sun.position.set(10*Math.cos($('light').value),12,10*Math.sin($('light').value)).add(sun.target.position)
+ $('light').oninput()
+ function box(x,y,z,w,h,d,color){
+ const m=new T.Mesh(new T.BoxGeometry(w,h,d),new T.MeshStandardMaterial({color}))
+ m.position.set(x,y,z);m.receiveShadow=true;scene.add(m);return m
+ }
+ const world=await loadWorld(scene,warn,(name,loaded,total,pending)=>{
+   $('zone').textContent=name
+   $('stream').textContent='分块 '+loaded+' / '+total+(pending?' · 加载中 '+pending:'')
+ },r)
+ if(!world){
+ for(let i=-3;i<=3;i++)for(let j=-7;j<=7;j++)box(i*2,-.11,j*2,1.985,.22,1.985,(i+j)%2?0xb5cadd:0xc6d8e4)
+ for(let i=0;i<48;i++){
+ const a=i*2.4,l=23+i%7*3,h=8+12*Math.sin(i*17)
+ box(Math.sin(a)*l,h-22,Math.cos(a)*l,4,44,4,i%2?0x7292b7:0x91b7c7)
+ }
+ for(let s of [-1,1]){
+ box(0,.01,s*14,14,.02,.14,0xffaa38)
+ obstacles.push([box(s*6.8,.48,0,.12,.96,30,0x284465),
+                 box(s*6.8,1,0,.16,.06,30,0x66ffee)])
+ for(let z of [-14,-7,0,7,14]){
+ obstacles.push([box(s*6.8,2,z,.3,4,.3,0x243961),
+                 box(s*6.8,3.6,z,.36,.68,.36,0xffefac)])
+ }
+ }
+ }else{
+   scene.background=new T.Color(0x112039)
+   if(scene.fog?.density===.032)scene.fog=null
+   scene.add(sun.target)
+ }
+ const atmosphere=world?.museum?museumLighting(r,scene,sun,world.icon,world.profiles):null
+ const {model,title,library,choose}=await loadCharacter($('model'),warn)
+ scene.add(model)
+ const mats=[],keys=new Set(),palette=new Map()
+ let bones=0,tris=0,paused=false,manual=false,cartoon=false,turn=0,preview
+ function toonFor(m){
+  if(!palette.has(m))palette.set(m,new T.MeshToonMaterial({
+   color:m.color,map:m.map||null,side:m.side,normalMap:m.normalMap||null,
+   transparent:m.transparent,opacity:m.opacity,alphaTest:m.alphaTest,alphaMap:m.alphaMap||null,
+   vertexColors:m.vertexColors,emissive:m.emissive||0,emissiveMap:m.emissiveMap||null
+  }))
+  return palette.get(m)
+ }
+ model.traverseVisible(m=>{
+  if(m.isBone)bones++
+  if(!m.isMesh)return
+  m.castShadow=true
+  tris+=(m.geometry.index||m.geometry.attributes.position).count/3
+  mats.push([m,m.material,Array.isArray(m.material)?m.material.map(toonFor):toonFor(m.material)])
+ })
+ const shader=characterShader(model,mats,r,scene,sun)
+ $('styleControls').hidden=!shader
+ const names=[...palette.keys()].map(m=>(m.name||'未命名')+(m.map?' ✓':''))
+ $('names').textContent=[...new Set(names)].join(' / ')
+ $('info').textContent=title
+ const {clips,warm}=await movementClips(choose)
+ let run=Boolean(clips.run)
+ $('gait').hidden=!clips.run
+ const showGait=()=>{$('gaitName').textContent=run?'跑步':'步行'}
+ showGait()
+ const select=$('clip')
+ library.forEach(({name},i)=>{
+  const match=name.match(/(?:^|\/)Avatar_.*?_(Adv_)?Ani_(.+)\.anim$/i)
+  const option=new Option(match?(match[1]?'探索 · ':'动作 · ')+match[2]:name,String(i))
+  option.title=name
+  select.add(option)
+ })
+ let request=0
+ select.onchange=async()=>{
+  manual=false
+  $('walk').textContent='原地走'
+  const ticket=++request
+  preview=null
+  if(!select.value)return
+  const entry=library[Number(select.value)]
+  try{
+   const clip=await entry.load()
+   if(ticket===request)preview=clip
+  }catch(e){
+   if(ticket===request){warn(entry.name+' '+e.message);select.value=''}
+  }
+ }
+ model.updateMatrixWorld(true)
+ const height=new T.Box3().setFromObject(model,true).getSize(new T.Vector3()).y
+ const player=new Locomotion(model,clips,world)
+ const camera=new FollowCamera(cam,r.domElement,model,height,obstacles,world?.collision)
+ function automatic(){
+   select.value=''
+   select.onchange()
+ }
+ $('reset').onclick=()=>{
+   automatic()
+   keys.clear()
+   turn=0
+   player.reset()
+   camera.reset()
+   $('portrait').textContent='近景'
+ }
+ $('portrait').onclick=()=>{
+   if(camera.portrait)camera.reset()
+   else camera.inspect()
+   $('portrait').textContent=camera.portrait?'全身':'近景'
+ }
+ $('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'继续':'暂停'}
+ $('walk').onclick=()=>{
+   const activate=!manual
+   automatic()
+   manual=activate
+   $('walk').textContent=manual?'待机':'原地走'
+ }
+ function toggleStyle(){
+   cartoon=!cartoon
+   for(const [m,a,b] of mats)m.material=cartoon?b:a
+   $('toon').textContent=cartoon?'原材质':'卡通'
+   $('styleControls').disabled=!cartoon
+ }
+ $('toon').onclick=toggleStyle
+ if(shader)toggleStyle()
+ window.onkeydown=e=>{
+   if(e.altKey||e.ctrlKey||e.metaKey||e.repeat)return
+   if(e.code==='ShiftLeft'||e.code==='ShiftRight'){
+     if(clips.run){run=!run;showGait()}
+     return
+   }
+   if(/^Key[WASDQE]$/.test(e.code)){
+     if(select.value||manual)automatic()
+     if(camera.portrait){camera.reset();$('portrait').textContent='近景'}
+   }
+   if(e.code==='KeyQ'||e.code==='KeyE')turn=e.code==='KeyQ'?1:-1
+   if(e.code==='KeyR'){camera.align();$('portrait').textContent='近景'}
+   if(e.code==='KeyH')document.body.classList.toggle('clean')
+   keys.add(e.code)
+ }
+ window.onkeyup=e=>keys.delete(e.code)
+ window.onblur=()=>{keys.clear();turn=0}
+
+ const report=bones+' 骨骼 · '+palette.size+' 材质 · '+tris+' 面 · '+Math.round(performance.now()-start)+' ms'
+ const direction=new T.Vector3(),up=new T.Vector3(0,1,0),zero=new T.Vector3()
+ let last=performance.now()
+ warm().then(()=>{$('stats').dataset.ready='true'})
+ r.setAnimationLoop(t=>{
+ const dt=Math.min(.05,Math.max(0,(t-last)/1000));last=t
+ if(!paused){
+   direction.set(keys.has('KeyD')-keys.has('KeyA'),0,keys.has('KeyS')-keys.has('KeyW')).normalize().applyAxisAngle(up,camera.yaw)
+   player.update(dt,{direction,turn,run,preview:preview||(manual&&clips.walk)})
+   turn=0
+ }
+ if(world){
+   world.update(model.position,t)
+   sun.position.sub(sun.target.position).add(model.position)
+   sun.target.position.copy(model.position)
+ }
+ camera.update(dt,paused?zero:player.velocity)
+ const clip=player.clip
+ const stats=$('stats')
+ stats.dataset.state=player.state
+ if(world)stats.dataset.position=model.position.toArray().map(x=>x.toFixed(3)).join(',')
+ stats.textContent=report+' · '+(clip?.name.replace(/^.*_Ani_/,'')||'静态')+' · Z '+model.position.z.toFixed(2)+(clip?.supplemented?' · 肢体补足':'')
+ shader?.({enabled:cartoon,outline:$('ink').checked,temperature:Number($('warm').value),
+    gloss:Number($('gloss').value),shadow:Number($('shade').value)})
+ if(atmosphere)atmosphere.render(cam)
+ else r.render(scene,cam)
+ })
+}
+init().catch(e=>{$('info').textContent='加载失败 '+e.message+' · 刷新重试';console.error(e)})

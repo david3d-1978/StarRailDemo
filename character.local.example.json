@@ -1,0 +1,17 @@
+{
+  "root": "./samples/robot",
+  "model": "Robot.fbx",
+  "height": 1.75,
+  "yaw": 0,
+  "mirrorX": true,
+  "positionScale": 1,
+  "clips": {
+    "idle": "animation/Idle.anim",
+    "walk": "animation/Walk.anim"
+  },
+  "materials": {
+    "Display": "materials/Display.json",
+    "Shell": { "color": "#ff982c" }
+  },
+  "bones": {}
+}

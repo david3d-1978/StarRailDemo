@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "status": "example",
+  "id": "station-traveler-example",
+  "revision": "example-001",
+  "displayName": "车站旅客（仅为示例，未提供文件）",
+  "source": {
+    "kind": "placeholder",
+    "description": "仅用于讨论资源结构，实际接入时替换",
+    "permissionRecord": null,
+    "redistributable": false
+  },
+  "model": {
+    "uri": "./station-traveler.glb"
+  },
+  "space": {
+    "unit": "meter",
+    "up": "+Y",
+    "characterForward": "+Z"
+  },
+  "rig": {
+    "root": "Armature",
+    "skinned": true,
+    "rootMotion": "inPlace"
+  },
+  "clips": {
+    "idle": "Idle",
+    "walk": "Walk"
+  },
+  "materials": {
+    "Body": "fabric",
+    "Face": "skin",
+    "Hair": "hair"
+  },
+  "features": {
+    "expressions": false,
+    "eyeTracking": false,
+    "springBones": false
+  }
+}

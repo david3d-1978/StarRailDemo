@@ -1,0 +1,1 @@
+{"schemaVersion":1,"id":"porter","revision":"1","displayName":"小站员 · 原创占位","source":{"kind":"placeholder","description":"generate.mjs"},"model":{"uri":"./porter.glb"},"clips":{"idle":"Idle","walk":"Walk"},"rig":{"root":"Armature","skinned":true,"rootMotion":"inPlace"},"space":{"unit":"meter","up":"+Y","characterForward":"+Z"}}

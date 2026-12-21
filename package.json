@@ -1,0 +1,16 @@
+{
+  "type": "module",
+  "dependencies": {
+    "playwright": "^1.66.1",
+    "three": "^0.187.0",
+    "three-mesh-bvh": "^0.10.1",
+    "yaml": "^2.9.1"
+  },
+  "scripts": {
+    "examples": "node generate.mjs && node sample.mjs",
+    "start": "node server.mjs",
+    "test": "node test.mjs",
+    "test:scene": "node test-scene.mjs",
+    "sample": "node sample.mjs"
+  }
+}
