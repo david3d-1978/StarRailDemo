@@ -940,17 +940,68 @@ app.MapGet("/srd/layout/{id}", (string id) =>
         // longest-prefix matching: material core must prefix-match the asset core (m_ optional)
         var stemMatContainer = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var neededMatContainers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var stem in byStem.Keys)
+        // variant-tolerant matching: exact longest-prefix first, then progressively
+        // degrade the asset core — strip trailing variant tokens (_02/_b/_old) and
+        // tolerate family-token mismatch (mr/arch/bd/prop naming drifts between model
+        // and material authoring). Imperfect texture beats invisible geometry.
+        string? MatchMat(string core, int minLen)
         {
-            var core = CoreOf(stem);
             string? best = null; var bestLen = 0;
             foreach (var mc in allMats)
             {
                 var mstem = Path.GetFileNameWithoutExtension(mc).ToLowerInvariant();
                 var mcore = mstem.StartsWith("m_") ? mstem[2..] : mstem;
-                if (mcore.Length < 8) continue;
+                if (mcore.Length < minLen) continue;
                 if (core.StartsWith(mcore, StringComparison.OrdinalIgnoreCase) || mcore.StartsWith(core, StringComparison.OrdinalIgnoreCase))
                     if (mcore.Length > bestLen) { bestLen = mcore.Length; best = mc; }
+            }
+            return best;
+        }
+        foreach (var stem in byStem.Keys)
+        {
+            var core = CoreOf(stem);
+            string? best = MatchMat(core, 8);
+            if (best == null)
+            {
+                // degrade: iteratively strip trailing variant tokens then retry
+                var degraded = core;
+                for (var round = 0; round < 3 && best == null; round++)
+                {
+                    var stripped = System.Text.RegularExpressions.Regex.Replace(degraded, @"(_\d+[a-z]?|_[a-z]|_old|_sc)$", "");
+                    if (stripped == degraded) stripped = System.Text.RegularExpressions.Regex.Replace(degraded, @"\d+[a-z]?$", "");
+                    if (stripped == degraded || stripped.Length < 10) break;
+                    degraded = stripped;
+                    best = MatchMat(degraded, 8);
+                }
+                // family-tolerant: match on the tail after the family token
+                if (best == null)
+                {
+                    var tailm = System.Text.RegularExpressions.Regex.Match(core, @"^chap01_(?:mr|arch|bd|bds|bdp|bdc|grd|prop|mt|closeview)_(.+)$");
+                    if (tailm.Success)
+                    {
+                        var tail = tailm.Groups[1].Value;
+                        // guarded family-tolerant matching: score every candidate instead of
+                        // taking the first arbitrary hit — variant-digit agreement wins,
+                        // then longest material-core overlap; short tails stay ineligible
+                        if (tail.Length >= 8)
+                        {
+                            var digitPart = System.Text.RegularExpressions.Regex.Match(tail, @"\d+[a-z]?$").Value;
+                            string? bestScored = null; var bestScore = 0;
+                            foreach (var mc in allMats)
+                            {
+                                var mstem = Path.GetFileNameWithoutExtension(mc).ToLowerInvariant();
+                                if (!mstem.Contains(tail, StringComparison.OrdinalIgnoreCase)) continue;
+                                var score = mstem.Length;
+                                // digit agreement: material carries the same trailing variant number
+                                if (digitPart.Length > 0 && mstem.Contains(digitPart)) score += 100;
+                                // exact tail-boundary match (not just substring of a longer word)
+                                if (mstem.EndsWith(tail) || mstem.Contains(tail + "_")) score += 50;
+                                if (score > bestScore) { bestScore = score; bestScored = mc; }
+                            }
+                            best = bestScored;
+                        }
+                    }
+                }
             }
             if (best != null) { stemMatContainer[stem] = best; neededMatContainers.Add(best); }
         }

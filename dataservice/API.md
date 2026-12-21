@@ -1,0 +1,50 @@
+# SrData 数据服务接口文档
+
+服务基址：`http://127.0.0.1:5290`（启动：`dataservice/SrData/bin/Release/net10.0/SrData.exe`）
+数据格式：二进制 blob 均为 SRD1 容器（magic+u32头长+JSON头+16对齐二进制区），清单为 JSON
+缓存：清单/blob 落盘 `data/srd-cache/`——改服务端转换逻辑后需删对应 manifest_*.json 重建
+
+## 生产接口
+
+### GET /srd/character/{id}
+角色全量清单（模型/材质/贴图/动画剪辑blob引用+蒙皮）。例：`/srd/character/mar_7th_00`
+首次构建数秒（分层合并动画），之后磁盘缓存秒回。
+
+### GET /srd/scene/{id}
+场景静态网格清单（前缀枚举模式，parts 数组：name/mesh blob/collider 标志/room 分组）+ spawn。
+当前支持：`museum`、`m305`。spawn 在服务端硬编码（Program.cs）。
+
+### GET /srd/layout/{id}
+**权威布局清单**（设计数据驱动）：
+- `instances[]`：`{a:资产stem, pos:[x,y,z], rotY/rotX(度), scale[3], layer}` 世界空间
+- `assets{stem}`：`{mesh:blob URL, container, mat:回退材质名, mats:逐槽材质名数组(优先)}`
+- `materials{name}`：`{map/normal:贴图blob引用, colors, floats}`——真实纹理引用（externals 三级解析）
+- 数据源：`data/layout/<scene>/blocks/*.json`（vendored 自 Dimbreath repo）
+
+### GET /srd/blob/{hash}
+内容寻址二进制 blob（模型/贴图/剪辑，SHA 哈希）——客户端按清单引用取
+
+### GET /srd/health · /srd/stats
+存活检查 · 索引/缓存统计
+
+## 诊断接口
+
+| 端点 | 用途 |
+|---|---|
+| `/srd/debug/cabmap?prefix=<路径>` | 构建/读取 CAB hash→容器路径反查映射（材质/纹理目录，磁盘缓存）。**服务重启后需先调一次触发内存加载** |
+| `/srd/debug/prefab?path=<容器>` | prefab 结构 dump：对象层级/Transform/MeshRenderer[PathID@FileID]/externals |
+| `/srd/debug/prefabmats?path=<容器>&matprefix=<前缀\|block:\|cab:>` | 材质引用解析测试：`cab:` 模式走真实 externals 链 |
+| `/srd/debug/mergediag/{id}` | 动画分层合并诊断（common 剪辑命中/轨道构成） |
+| `/srd/debug/allclips/{id}` | 角色全部剪辑清单（轨道计数） |
+| `/srd/debug/trackpaths/{id}` | 剪辑骨骼路径覆盖 |
+| `/srd/debug/clipinfo/{id}` | 剪辑 ACL 压缩统计 |
+| `/srd/debug/bindings/{id}` · `/commonbindings/{clip}` | 骨骼绑定矩阵诊断 |
+| `/srd/debug/skinning/{id}` | 蒙皮权重诊断 |
+| `/srd/debug/scenemats` | 场景材质清单诊断 |
+
+## 关键机制备忘
+
+- **CAB 引用链**：跨文件引用 = `archive:/CAB-hash`；PPtr.FileID N→externals[N-1]（0=自身）
+- **材质绑定优先级**：prefab externals 真实链 > stem 命名匹配（三级变体回退）
+- **材质转换注意**：服务端改序列化/绑定逻辑后须删 `data/srd-cache/manifest_*.json` 重建
+- 前端消费：`server.mjs /api/scene?scene=<id>` 聚合 scene+layout 清单并合并材质字典
