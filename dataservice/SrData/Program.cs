@@ -842,7 +842,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
     var def = catalog.Lookup(id);
     var blocks = catalog.Blocks(id);
     if (def == null) return Results.NotFound();
-    var version = modern ? "_v8_" + SceneCatalog.Revision(def,blocks) : "";
+    var version = modern ? "_v9_" + SceneCatalog.Revision(def,blocks) : "";
     var cacheFile = Path.Combine(cacheDir, "manifest_layout_" + id + version + ".json");
     if (File.Exists(cacheFile))
         return Results.Text(File.ReadAllText(cacheFile), "application/json");

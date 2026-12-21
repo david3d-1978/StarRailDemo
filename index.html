@@ -28,6 +28,10 @@ input[type=checkbox]{accent-color:#84e2dd}
 #environment small{color:#b9d1e6}
 aside button{padding:6px 9px}
 body.clean aside,body.clean footer{display:none}
+#areaPicker{margin:9px 0 5px;color:#98ebdf;border-top:1px solid #ffffff29;padding-top:8px}
+#areaPicker[hidden]{display:none}
+#areaPicker select{width:68%;background:#193554;color:#fff1c8;border:1px solid #ffffff47}
+#areaLight{font-size:12px;color:#b0ccd9}
 #liftGuide{position:absolute;right:3%;top:7%;display:flex;align-items:center;gap:10px;background:#0c1c31ed;color:#fff;
  border:1px solid #ffda9299;border-radius:8px;padding:8px 14px;font-size:14px}
 #liftGuide[hidden],body.clean #liftGuide{display:none}
@@ -41,6 +45,8 @@ kbd{font:600 12px system-ui;color:#ffd896}
 </style>
 <aside>
 <button id="refresh">重新读取 ↻</button><img id="museumIcon" hidden alt=""><b id="zone">云海驿站</b>　<small id="stream">07</small>
+<label id="areaPicker" hidden>切换区域<select id="area"></select></label>
+<div id="areaLight" hidden></div>
 <details hidden id="environment" open>
 <summary>展厅光照 <small id="profileSource">· 手调预设</small></summary>
 <label>环境<select id="lighting"><option value="blue">深蓝展厅</option><option value="day">暖昼展厅</option><option value="neutral">中性对照</option></select></label>

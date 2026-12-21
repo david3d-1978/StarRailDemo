@@ -249,6 +249,63 @@ export function arenaLighting(renderer,scene,sun,profile){
   }}
 }
 
+// StageData carries fixture transforms, but not the baked contribution from
+// interior lights. Bound the number of live lights regardless of layout size.
+export function stageLighting(renderer,scene,sun,profile){
+  if(!profile)return null
+  const {f,v,b,g}=profile
+  const u=scene.userData.roomUniforms
+  const hemi=scene.children.find(o=>o.isHemisphereLight)
+  const fill=sample(g.AmbientColor,.5)
+  hemi.color.copy(sample(g.AmbientColor,0)).lerp(fill,.32)
+  hemi.groundColor.copy(sample(g.AmbientColor,1)).lerp(fill,.22)
+  hemi.intensity=Math.PI*.63*f.AmbientIntensity
+  scene.environmentIntensity=.19*(f.GlobalReflectionCubeIntensity??1)
+  scene.background.copy(fill)
+  scene.fog.density=0
+  sun.position.copy(direction(v.SceneLightDir)).multiplyScalar(25)
+  sun.color.fromArray(v.SceneLightColor)
+  sun.intensity=Math.PI*f.SceneLightIntensity
+  sun.castShadow=b.EnableMainLightShadow!==false&&sun.color.getHex()!==0
+  u.surfaceScale.value.set(f.DiffuseScale??1,f.SpecScale??1)
+  u.nightWeight.value=.48+.52*(f.EmissionWeight??1)
+  u.distanceMist.value.set(f.FogNear,f.FogFar-f.FogNear,b.ENABLE_FOG===false?0:f.FogDensity,1)
+  if(g.FogColor)u.upperMist.value.copy(sample(g.FogColor,.5))
+  else u.upperMist.value.fromArray(v.FogColor)
+  scene.userData.characterLight=new T.Color().fromArray(v.MainLightColor).multiplyScalar(f.MainLightIntensity)
+  scene.userData.characterKey=direction(v.MainLightDir)
+  const fixtures=[]
+  for(const prop of scene.getObjectByName('srd_layout').children){
+    if(!/lamp|droplight|chandelier/i.test(prop.userData.layoutAsset))continue
+    const box=new T.Box3().setFromObject(prop)
+    if(box.isEmpty())continue
+    const p=box.getCenter(new T.Vector3())
+    const high=/droplight|chandelier/i.test(prop.userData.layoutAsset)
+    p.y=high?box.min.y-.12:box.max.y-.04
+    fixtures.push({p,high,d:0})
+  }
+  const pool=fixtures.slice(0,6).map(()=>{
+    const light=new T.PointLight(0xffcf8e,0,9,2)
+    scene.add(light)
+    return light
+  })
+  const shadow=contactShadow(scene)
+  const finish=museumPost(renderer,null)
+  const look={cool:.4,exposure:f.Exposure??0,occlusion:1.65}
+  return {render(view){
+    shadow.position.copy(sun.target.position).y+=.026
+    for(const x of fixtures)x.d=x.p.distanceToSquared(sun.target.position)
+    fixtures.sort((a,b)=>a.d-b.d)
+    pool.forEach((light,i)=>{
+      const x=fixtures[i]
+      light.position.copy(x.p)
+      light.distance=x.high?18:7
+      light.intensity=(x.high?17:4.5)*(1-T.MathUtils.smoothstep(x.d,100,480))
+    })
+    finish(scene,view,look,profile,'ssr',.23,0,1)
+  }}
+}
+
 function contactShadow(scene){
   const shadow=new T.Mesh(new T.PlaneGeometry(1.24,.82),new T.ShaderMaterial({
     transparent:true,depthWrite:false,

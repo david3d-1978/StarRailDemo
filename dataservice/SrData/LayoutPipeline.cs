@@ -47,6 +47,7 @@ public sealed class LayoutPipeline(SrdIndex index, BundleLoader loader, LayoutAs
             ensureMap(Dependencies(ch)+"model/");
             ensureMap(Interactive(ch));
         }
+        ensureMap(Dependencies("common")+"material/scene_shadowcaster");
         if (module == null)
         {
             var requested = groups.Values.Select(ps => "assets/asbres/" + ps[0].assetPath.ToLowerInvariant());

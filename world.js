@@ -53,6 +53,61 @@ function dispose(group){
   for(const a of assets)a.dispose()
 }
 
+// Rank walkable locations along the longest floor axis. Prefer a long
+// sightline with clear space behind the avatar for the chase camera.
+function findEntry(group,collision){
+  const box=new T.Box3(),center=new T.Vector3()
+  for(const p of group.children){
+    const id=p.userData.layoutAsset
+    if(/collider/i.test(id)&&!/camera|airwall|wall_collider/i.test(id))box.expandByObject(p)
+  }
+  if(box.isEmpty())return null
+  const size=box.getSize(new T.Vector3())
+  box.getCenter(center)
+  let best=null
+  const headings=size.x>size.z?[90,-90,0,180]:[0,180,90,-90]
+  for(const yaw of headings){
+    const angle=T.MathUtils.degToRad(yaw)
+    const dir=new T.Vector3(Math.sin(angle),0,Math.cos(angle))
+    const span=Math.abs(dir.x)*size.x+Math.abs(dir.z)*size.z
+    const side=new T.Vector3(dir.z,0,-dir.x)
+    for(const fraction of [.22,.12,0,.34,-.08]){
+      for(const offset of [0,-1,1,-2.5,2.5,-4,4]){
+        const p=center.clone().addScaledVector(dir,-span*fraction).addScaledVector(side,offset)
+        if(p.x<box.min.x+.4||p.x>box.max.x-.4||p.z<box.min.z+.4||p.z>box.max.z-.4)continue
+        // Prefer the floor near the authoring origin over the tops of walls.
+        p.y=T.MathUtils.clamp(1,box.min.y+1,box.max.y+1)
+        const y=collision.ground(p,.1,size.y+2)
+        if(!Number.isFinite(y))continue
+        p.y=y
+        try{collision.place(p)}catch{continue}
+        const focus=p.clone().addScaledVector(new T.Vector3(0,1,0),1.22)
+        // Sample the chase camera's pitched ray and lower edge of view.
+        const rear=dir.clone().negate()
+        rear.y=.095
+        const back=collision.cast(new T.Ray(focus,rear.normalize()),3.9)
+        const below=collision.cast(new T.Ray(focus.clone().setY(p.y+.68),dir.clone().negate()),3.9)
+        const forward=collision.cast(new T.Ray(focus,dir),14)
+        if(back<.7||forward<1.2)continue
+        const walk=p.clone(),start=p.clone()
+        let clear=0
+        for(let i=0;i<14;i++){
+          walk.addScaledVector(dir,.45)
+          const level=collision.ground(walk)
+          if(!Number.isFinite(level))break
+          walk.y=level
+          if(!collision.resolve(walk)||Math.abs(walk.clone().sub(start).dot(side))>.15)break
+          clear+=.45
+        }
+        const framingPenalty=Math.max(0,3.2-back)*6
+        const score=forward*.4+back*2.4+below*1.3+clear*1.8-Math.abs(offset)*.25-Math.abs(y)*.35-framingPenalty
+        if(!best||score>best.score)best={p,yaw,score}
+      }
+    }
+  }
+  return best
+}
+
 export async function loadWorld(scene,warn,report,renderer){
   const q=new URLSearchParams(location.search).get('scene')
   const config=await (await request('/api/scene'+(q?'?scene='+encodeURIComponent(q):''))).json()
@@ -62,6 +117,31 @@ export async function loadWorld(scene,warn,report,renderer){
     const collision=new CollisionWorld()
     const srd=await loadSrdWorld(config,scene,warn,report,collision,renderer)
     let entryPitch
+    if(config.requiresLayout){
+      if(config.areas?.length>1){
+        const picker=document.getElementById('area')
+        for(const area of config.areas)picker.add(new Option(area.name,area.id))
+        picker.value=config.selectedArea
+        document.getElementById('areaPicker').hidden=false
+        picker.onchange=()=>{
+          const url=new URL(location.href)
+          url.searchParams.set('scene',picker.value)
+          url.searchParams.delete('entry')
+          location.href=url.href
+        }
+      }
+      if(config.autoSpawn){
+        const entry=findEntry(srd.layoutInfo.group,collision)
+        if(entry){srd.spawn.copy(entry.p);config.yaw=entry.yaw}
+      }
+      entryPitch=.095
+      if(config.layout.stats.skipped)warn('跳过 '+config.layout.stats.skipped+' 个布局实例')
+      const label=document.getElementById('areaLight')
+      label.hidden=false
+      label.textContent=(config.layout.layoutSource==='blocks'?'原始布局':'模块预览')+
+        (config.lighting?.profiles?.length?' · V2 环境':' · 默认照明')
+      label.title=config.lighting?.profiles?.[0]?.file||''
+    }
     if(config.sceneId==='m305'){
       const url=new URL(location.href)
       const entry=document.getElementById('arenaEntry')
@@ -116,6 +196,7 @@ export async function loadWorld(scene,warn,report,renderer){
       update:srd.update,
       // museum-only dressing (atmosphere/SSR/reflector) gates on actual museum content
       museum:srd.museum,
+      stage:config.requiresLayout,
       arena:config.sceneId==='m305',
       lift:srd.layoutInfo?.lift,
       entryPitch,

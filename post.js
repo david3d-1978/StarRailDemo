@@ -115,6 +115,32 @@ uniform sampler2D source, reflections, bloom0,bloom1,bloom2,bloom3,bloom4;
 uniform vec2 pixel;
 uniform vec3 levels,shadowTint,highTint;
 uniform float ev,cool,grade,strength,reflection,bias;
+uniform sampler2D surfaceDepth;
+uniform mat4 projection;
+uniform float occlusion;
+vec3 viewPosition(vec2 uv){
+  float z=projection[3][2]/(texture2D(surfaceDepth,uv).x*2.-1.+projection[2][2]);
+  return z*vec3((2.*uv-1.)/vec2(projection[0][0],projection[1][1]),-1.);
+}
+// Reconstruct the visible hemisphere from scene depth. A short spiral
+// captures contact along the walls and under furniture without an AO atlas.
+float contact(){
+  vec3 p=viewPosition(coord);
+  vec3 n=cross(dFdx(p),dFdy(p));
+  n/=max(1e-7,length(n));
+  float r=min(.054,.16*projection[1][1]/max(.1,-p.z));
+  float shade=0.;
+  vec2 v=vec2(.8,.6);
+  for(int i=0;i<14;i++){
+    v=mat2(-.73737,.67549,-.67549,-.73737)*v;
+    float t=(float(i)+1.)/14.;
+    vec2 uv=coord+v*vec2(pixel.x/pixel.y,1.)*r*t;
+    vec3 d=viewPosition(uv)-p;
+    float dist=max(length(d),.001);
+    shade+=max(0.,dot(d,n)/dist-.075)*(1.-smoothstep(.04,.44,dist));
+  }
+  return clamp(1.-occlusion*shade/14.,.48,1.);
+}
 vec4 softMirror(vec2 uv,vec2 d){
   vec4 sum=texture2D(reflections,uv)*.28;
   sum+=.12*(texture2D(reflections,uv+d)+texture2D(reflections,uv-d)
@@ -130,6 +156,7 @@ vec3 halo(sampler2D tex,vec2 d){
 void main(){
   vec4 base=texture2D(source,coord);
   vec3 c=base.rgb;
+  if(occlusion>0.)c*=contact();
   if(reflection>0.&&base.a<.69&&base.a>.09){
     float rough=clamp((base.a-.1)/.55+bias,0.,1.);
     vec4 mirror=softMirror(coord,pixel*vec2(1.,1.55)*(.8+rough*3.));
@@ -177,7 +204,7 @@ export function museumPost(renderer,reflector){
   const ssr=material(trace,{pixel,up,proj:null,eyeY:0,bias:0,probe:1,useSSR:true,usePlane:!!reflector,
     source:source.texture,depths:source.depthTexture,mirror:reflector?reflector.getRenderTarget().texture:null})
   const down=material(reduce,{inputMap:null,stepUV:new T.Vector2(),extract:false,ev:1})
-  const finish=material(composite,{pixel,source:source.texture,reflections:reflection.texture,
+  const finish=material(composite,{pixel,surfaceDepth:source.depthTexture,projection:null,occlusion:0,source:source.texture,reflections:reflection.texture,
     ...Object.fromEntries(pyramid.map((rt,i)=>['bloom'+i,rt.texture])),
     levels:new T.Vector3(),shadowTint:new T.Vector3(),highTint:new T.Vector3(),
     ev:1,cool:0,grade:1,strength:0,reflection:0,bias:0})
@@ -221,6 +248,8 @@ export function museumPost(renderer,reflector){
       }
     }
     const u=finish.uniforms,enabled=b.LEVEL_ADJUST_ON
+    u.projection.value=view.projectionMatrix
+    u.occlusion.value=preset.occlusion??0
     u.levels.value.set(enabled?f.LevelShadow??0:0,enabled?f.LevelMid??.5:.5,enabled?f.LevelHighLight??1:1)
     u.shadowTint.value.fromArray(enabled&&v.LevelShadowColor||[1,1,1])
     u.highTint.value.fromArray(enabled&&v.LevelHighLightColor||[1,1,1])

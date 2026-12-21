@@ -14,6 +14,7 @@ npm start
 
 先按 [数据服务文档](dataservice/API.md) 启动 5290 服务，再以 `npm start` 启动网页服务。两个本机配置分别选择 `"source": "service"`。在 `scene.local.json` 中用 `sceneId` 选择默认场景，URL 参数优先。
 
+- [机械屋](http://127.0.0.1:5190/?scene=machinehouse) 和 [歌德宾馆](http://127.0.0.1:5190/?scene=hotel) 使用通用布局加载器。宾馆左上角可切换 [大堂](http://127.0.0.1:5190/?scene=hotel_lobby)、[走廊](http://127.0.0.1:5190/?scene=hotel_corridor)、[客房](http://127.0.0.1:5190/?scene=hotel_room)，切换时重新加载对应区域。新场景的布局目录和排查方法见 [通用场景接入](dataservice/API.md#通用场景接入)，本地回归命令为 `node test-interiors.mjs`。
 - [博物馆](http://127.0.0.1:5190/?scene=museum) 使用后端布局、网格和材质。网页服务从本地 `environmentRoot` 补充 V2 光照，从 `root` 下的 `texture/effecttextures` 读取可选的投影画作。目录示例见下文。关闭「展柜投影」可以看到玻璃柜里的展品。缺少画作时自动显示玻璃柜。
 - [搏击竞技场](http://127.0.0.1:5190/?scene=m305) 默认从上层入口进入，也可以直接测试 [升降台前](http://127.0.0.1:5190/?scene=m305&entry=lift)、[下层擂台](http://127.0.0.1:5190/?scene=m305&entry=ring) 或 [原始楼梯](http://127.0.0.1:5190/?scene=m305&entry=stairs)。选择测试起点会重新加载场景，乘梯过程中保持同一场景。
 - 从上层入口沿中央楼梯下行，按右上角提示用 G 转动镜头，用 W 前往下一处路标。到升降台前，若平台不在本层，按 F 呼叫。走入发光圆环按 F 乘梯。到站后向前出梯，再沿桥前进，走金属坡道上擂台。G 只调整朝向，F 和 G 的提示按钮也可以点击。H 隐藏面板和指引。

@@ -13,9 +13,27 @@ public sealed class SceneCatalog(string layoutRoot)
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "descriptors", "scenes.json")));
 
     public static bool Valid(string id) => Regex.IsMatch(id, @"\A[a-zA-Z0-9_-]{1,80}\z");
+    // Prefer a real directory, otherwise accept a group's default area or a
+    // hyphenated link from the earlier preview.
+    string Canonical(string id)
+    {
+        if (definitions.ContainsKey(id) || Directory.Exists(Path.Combine(layoutRoot,id))) return id;
+        var key = id.Replace('-','_');
+        if (definitions.ContainsKey(key)) return key;
+        return definitions.FirstOrDefault(p => p.Value.group == id).Key ?? id;
+    }
+
+    string StageName(string id)
+    {
+        var dir = Path.Combine(layoutRoot,Canonical(id));
+        if (!Directory.Exists(dir)) return null;
+        var file = Directory.GetFiles(dir,"*_StageData.json").Order().FirstOrDefault();
+        return file == null ? null : Path.GetFileNameWithoutExtension(file)[..^10];
+    }
+
     public string[] Blocks(string id)
     {
-        var dir = Path.Combine(layoutRoot, id, "blocks");
+        var dir = Path.Combine(layoutRoot, Canonical(id), "blocks");
         return Directory.Exists(dir) ? Directory.GetFiles(dir, "*_BlockData.json")
             .Where(f => !Path.GetFileName(f).Contains("_BAT_", StringComparison.OrdinalIgnoreCase))
             .Order(StringComparer.Ordinal).ToArray() : [];
@@ -24,15 +42,18 @@ public sealed class SceneCatalog(string layoutRoot)
     public Definition Lookup(string id)
     {
         if (!Valid(id)) return null;
-        if (definitions.TryGetValue(id, out var def)) return def;
-        return Blocks(id).Length > 0 ? new Definition(id,null,null,null) : null;
+        var key = Canonical(id);
+        var stage = StageName(key);
+        if (definitions.TryGetValue(key, out var def))
+            return def.module == null && stage != null ? def with { module = stage.ToLowerInvariant() } : def;
+        return Blocks(key).Length > 0 ? new Definition(key,stage?.ToLowerInvariant(),null,null) : null;
     }
 
     public object Scene(string id, Definition def) => new {
         format = "srd/1", type = "scene", sceneId = id, def.name,
         spawn = def.spawn ?? new float[] {0,1,0}, autoSpawn = def.spawn == null, def.yaw,
         parts = Array.Empty<object>(), materials = new Dictionary<string,object>(), requiresLayout = true,
-        environmentModule = def.module,
+        environmentModule = StageName(id) ?? def.module, selectedArea = Canonical(id),
         areas = definitions.Where(kv => def.group != null && kv.Value.group == def.group)
             .Select(kv => new { id = kv.Key, kv.Value.name }).ToArray()
     };

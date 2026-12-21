@@ -4,7 +4,7 @@ import {FollowCamera} from './camera.js'
 import {loadCharacter} from './loader.js'
 import {characterShader} from './toon.js'
 import {loadWorld} from './world.js'
-import {museumLighting,arenaLighting} from './atmosphere.js'
+import {museumLighting,arenaLighting,stageLighting} from './atmosphere.js'
 // Cover the HUD as well as the canvas, including while the scene is loading.
 document.addEventListener('contextmenu',e=>e.preventDefault())
 document.addEventListener('keydown',e=>{
@@ -70,7 +70,8 @@ async function init(){
  // From the upper landing the far side of the arena is over 160 m away.
  if(world?.arena){cam.far=320;cam.updateProjectionMatrix()}
  const atmosphere=world?.museum?museumLighting(r,scene,sun,world.icon,world.profiles):
-   world?.arena?arenaLighting(r,scene,sun,world.profiles?.find(p=>p.id==='m305')):null
+   world?.arena?arenaLighting(r,scene,sun,world.profiles?.find(p=>p.id==='m305')):
+   world?.stage?stageLighting(r,scene,sun,world.profiles?.[0]):null
  const {model,title,library,choose}=await loadCharacter($('model'),warn)
  scene.add(model)
  window.__charModel=model

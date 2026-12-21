@@ -36,7 +36,7 @@ const slotOf=name=>{
 
 // SRD keeps metalness in albedo A and polish in normal A. The Special
 // texture is linear: R drives emission, A provides the cutout for wire mesh.
-function arenaMaterial(name,data,def,map,normal,special,room){
+function sceneMaterial(name,data,def,map,normal,special,room){
   const fl=def.floats||{},co=def.colors||{}
   const m=mat(0xffffff,0,.6)
   m.map=map
@@ -45,7 +45,7 @@ function arenaMaterial(name,data,def,map,normal,special,room){
   if(data.tint)m.color.setRGB(data.tint.r,data.tint.g,data.tint.b)
   m.color.multiplyScalar(Math.min(data.albedo,1.45))
   const glow=fl._EmissionIntensityNight??fl._EmissionIntensity??0
-  const light=/lamp|spotlight/i.test(name)
+  const light=/lamp|spotlight|droplight/i.test(name)
   const gain=light?Math.min(4.5,glow*.65):Math.min(1.45,glow*.12)
   if(/poster|largesign|billboard_01a/i.test(name)){
     m.emissiveMap=map
@@ -219,9 +219,23 @@ export function createSrdSceneLoader(config,warn,scene){
           m.emissiveMap=map
           m.emissive.setRGB(.38,.33,.30)
         }
-      }else if(arena&&map){
+      }else if(!map&&/window|glass/i.test(name)){
+        // Refractive surfaces may carry only a reflection cube, no albedo map.
+        m=mat(0x94c5df,.32,.16)
+        m.transparent=true
+        m.opacity=.31
+        m.depthWrite=false
+        m.side=T.DoubleSide
+      }else if(map&&/fakeskybox/i.test(name)){
+        m=new T.MeshBasicMaterial({map,side:T.DoubleSide,depthWrite:false})
+      }else if(map){
         const special=await tex(def.specialmap,false)
-        m=arenaMaterial(name,data,def,map,normal,special,uniforms)
+        m=sceneMaterial(name,data,def,map,normal,special,uniforms)
+        if(config.requiresLayout&&/window/i.test(name)&&fl._RefractionMode){
+          m.transparent=true
+          m.opacity=fl._AlphaScale??.43
+          m.depthWrite=false
+        }
       }else{
         const rough={stone:.36,cool:.85,warm:.86,wood:.55,ceiling:.63,panels:.48,trim:.31,roof:.52,sign:.54,glass:.1}
         m=mat(({stone:0x99afbd,cool:0xabc1db,warm:0xccaa94})[slot]??0xffffff,0,rough[slot]??.62)
@@ -292,8 +306,8 @@ export function createSrdSceneLoader(config,warn,scene){
     const {root,meshes}=buildModel(buf)
     for(const mesh of meshes){
       if(part.collider){mesh.visible=false;continue}
-      mesh.receiveShadow=true
-      mesh.castShadow=true
+      mesh.receiveShadow=!/fakeskybox/i.test(part.name)
+      mesh.castShadow=mesh.receiveShadow
       const slots=isMuseumScene?slotsForMesh(mesh.name):null
       const base=mesh.name.replace(/_?lod\d*$/i,'').toLowerCase()
       const keys=Object.keys(config.materials||{})
@@ -745,7 +759,7 @@ async function illuminateMuseum(group,scene,slides,warn){
 export async function loadSrdLayoutInstances(layout,config,scene,warn,collision){
   const {loadPart}=createSrdSceneLoader(config,warn,scene)
   const museum=museumScene(config)
-  const mirrored=museum||layout.scene==='m305'
+  const mirrored=layout.mirrored??(museum||layout.scene==='m305')
   const group=new T.Group()
   group.name='srd_layout'
   const templates=new Map()
@@ -753,6 +767,14 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
     if(a.sharedCollider)return
     try{
       const t=await loadPart({...a,name:stem,collider:/collider/i.test(stem)})
+      // Collider FBXs may carry the same authored rotation as the stage.
+      // StageData already supplies the complete root pose for these meshes.
+      if(config.requiresLayout&&layout.layoutSource==='blocks'&&/collider/i.test(stem)){
+        const node=t.root.children[0]
+        node.position.setScalar(0)
+        node.quaternion.identity()
+        node.scale.setScalar(1)
+      }
       // These prefabs replace the FBX author's root pose with the layout pose.
       // Applying both offsets displaces Minebox_03 by 8.88 m. Only the root
       // changes, never mesh-local child transforms or the separate lift.
@@ -812,6 +834,21 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
         o.visible=was
       })
     }
+    if(config.requiresLayout){
+      // Keep large furnishings solid. Small tabletop details and high lamps
+      // should not obstruct movement or create artificial steps.
+      for(const prop of group.children){
+        const id=prop.userData.layoutAsset
+        if(/collider|fakeskybox|window/i.test(id))continue
+        if(!/_(int|sofa|bed|chair|table|desk|cabinet|wardrobe|counter|shelf|bookshelf|workbench|chest|bench|woodenbox|carton|locker|piano|winebarrel|pillar|luggagecart|foldingscreen|hallstand|bellmachine|drawingboard|suitcase|lift)_/i.test(id))continue
+        const box=new T.Box3().setFromObject(prop)
+        if(box.max.y-box.min.y>.32&&!box.isEmpty()){
+          const tree=bakeCollision(prop)
+          collision.walls.add(tree)
+          collision.camera.add(tree)
+        }
+      }
+    }
     // visible ground truth: walking surfaces baked from visible ground meshes
     group.traverse(o=>{
       if(!o.isMesh||!o.visible)return
@@ -820,7 +857,10 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
         // Keep that proxy for movement and sample the actual canvas for feet.
         collision.ringSurface=bakeCollision(o)
       }
-      if(!/grd|floor|ground|bleacher/i.test(o.name))return
+      // An elevated floor may be part of a composite platform rather than a
+      // separate ground object. Keep its walkable triangles above the proxy.
+      const floorSlot=config.requiresLayout&&o.userData.materialNames?.some(n=>/_floor$/i.test(n))
+      if(!floorSlot&&!/grd|floor|ground|bleacher/i.test(o.name))return
       if(o.userData._layoutBaked)return
       o.userData._layoutBaked=true
       try{collision.trees.add(bakeCollision(o))}catch(e){}
@@ -970,7 +1010,8 @@ export async function loadSrdWorld(config,scene,warn,report,collision,renderer){
   let layoutInfo=null
   if(config.layout?.instances){
     layoutInfo=await loadSrdLayoutInstances(config.layout,config,scene,warn,collision)
-    report(config.name+' · 布局实例 '+layoutInfo.count,1,1,0)
+    if(config.requiresLayout)report(config.name,layoutInfo.count,config.layout.stats.placements,0)
+    else report(config.name+' · 布局实例 '+layoutInfo.count,1,1,0)
   }
   return {chunks,loaded,update,spawn,layoutInfo,museum}
 }

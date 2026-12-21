@@ -1,5 +1,20 @@
 {
-  "hotel": { "name": "歌德宾馆 · 大堂", "module": "chap01_int_hotel_01_lobby", "group": "hotel" },
-  "hotel-corridor": { "name": "歌德宾馆 · 走廊", "module": "chap01_int_hotel_01_corridor", "group": "hotel" },
-  "hotel-room": { "name": "歌德宾馆 · 客房", "module": "chap01_int_hotel_01_room", "group": "hotel" }
+  "hotel_lobby": {
+    "name": "歌德宾馆 · 大堂",
+    "module": "chap01_int_hotel_01_lobby",
+    "group": "hotel"
+  },
+  "hotel_corridor": {
+    "name": "歌德宾馆 · 走廊",
+    "module": "chap01_int_hotel_01_corridor",
+    "group": "hotel"
+  },
+  "hotel_room": {
+    "name": "歌德宾馆 · 客房",
+    "module": "chap01_int_hotel_01_room",
+    "group": "hotel"
+  },
+  "machinehouse": {
+    "name": "机械屋"
+  }
 }

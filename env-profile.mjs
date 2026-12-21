@@ -1,4 +1,4 @@
-import {readFile,realpath} from 'node:fs/promises'
+import {readFile,readdir,realpath} from 'node:fs/promises'
 import {resolve} from 'node:path'
 import {checkedPath} from './resources.mjs'
 
@@ -46,7 +46,7 @@ export function parseProfile(data){
   return {f,v,b,g}
 }
 
-export async function environmentProfiles(root,sceneId='museum'){
+export async function environmentProfiles(root,sceneId='museum',moduleName,labelName){
   const result={profiles:[],warnings:[]}
   const arena=sceneId==='m305'
   if(!root&&!arena)return result
@@ -54,6 +54,18 @@ export async function environmentProfiles(root,sceneId='museum'){
   let base
   try{base=await realpath(resolve(root))}
   catch{result.warnings.push('环境目录无法读取，使用手调预设');return result}
+  if(moduleName&&/^chap[0-9]+_[a-z0-9_]+$/i.test(moduleName)){
+    // Match the stage name rather than requiring a per-scene list of lighting files.
+    const target=moduleName.replace('_','_CloseView_').toLowerCase()+'.enviroprofile.v2profile.json'
+    const file=(await readdir(base)).find(n=>n.toLowerCase()===target)
+    if(!file)return result
+    try{
+      const path=await checkedPath(base,{path:resolve(base,file)})
+      const data=JSON.parse((await readFile(path,'utf8')).replace(/^\uFEFF/,''))
+      result.profiles.push({id:sceneId,label:labelName,file,...parseProfile(data)})
+    }catch{result.warnings.push('场景环境配置不完整，已使用默认照明')}
+    return result
+  }
   const sources=arena?[['m305','Area_M305_01_Night','搏击竞技场 · 夜晚']]:profiles
   for(const [id,area,label] of sources){
     const file='Chap01_CloseView_ADV_'+area+'.enviroProfile.V2Profile.json'

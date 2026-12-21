@@ -16,7 +16,8 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
     public record Result(string container, string source, byte[] bytes, List<string> materials, List<string> mats, object evidence);
 
     static bool Proxy(string name) => name.EndsWith("_SC",StringComparison.OrdinalIgnoreCase)
-        || name.EndsWith("_AO",StringComparison.OrdinalIgnoreCase);
+        || name.EndsWith("_AO",StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("_AODecal",StringComparison.OrdinalIgnoreCase);
 
     public Result Resolve(string stem, LayoutAssembler.Placement[] placements)
     {
@@ -85,7 +86,10 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
         bool rockFallback = stem == Rock && source == "bounds";
         void Visit(GameObject go, string node)
         {
-            if (go.m_MeshRenderer != null && !Proxy(node))
+            var refsForNode = go.m_MeshRenderer?.m_Materials;
+            var shadowOnly = !Proxy(node) && refsForNode is { Count: > 0 } && refsForNode.All(p =>
+                Path.GetFileName(Reference(p.m_FileID)).Contains("shadowcaster",StringComparison.OrdinalIgnoreCase));
+            if (go.m_MeshRenderer != null && !Proxy(node) && !shadowOnly)
             {
                 var ptr = go.m_MeshFilter.m_Mesh;
                 var model = Reference(ptr.m_FileID);
@@ -129,7 +133,7 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
             uvs = Enumerable.Range(0, 8).ToDictionary(i => $"UV{i}", i => (true, 0)),
             texs = new Dictionary<string,int>()
         });
-        conv.MeshList.RemoveAll(m => Proxy(m.Path));
+        conv.MeshList.RemoveAll(m => !slotsByPath.ContainsKey(m.Path));
         if (renderers.Count == 0 || conv.MeshList.Count != renderers.Count)
             throw new InvalidDataException("Incomplete renderer group");
         foreach (var m in conv.MeshList)
