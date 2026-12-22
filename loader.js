@@ -194,8 +194,8 @@ function clipLibrary(scene,animations,config,warn){
   return {library,choose}
 }
 
-export async function loadCharacter(select,warn){
-  const charQ=new URLSearchParams(location.search).get('char')
+export async function loadCharacter(select,warn,charId){
+  const charQ=charId??new URLSearchParams(location.search).get('char')
   const config=await (await get('/api/character'+(charQ?'?char='+encodeURIComponent(charQ):''))).json()
   if(config?.format==='srd/1'){
     select.hidden=true

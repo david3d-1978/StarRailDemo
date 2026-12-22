@@ -39,6 +39,11 @@ export class FollowCamera{
     },{passive:false})
     this.reset()
   }
+  setModel(model,height){
+    this.model=model
+    this.height=height
+    this.reset()
+  }
   reset(){
     this.centering=false
     this.portrait=false

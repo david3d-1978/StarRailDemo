@@ -196,6 +196,7 @@ export function createMinimap(renderer,scene,world,model,camera){
   return {
     capture,
     update,
+    setModel(m){model=m},
     key,
     get captured(){return state.captured},
     get visible(){return state.visible}
