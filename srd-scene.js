@@ -48,7 +48,7 @@ function sceneMaterial(name,data,def,map,normal,special,room){
   const light=/lamp|spotlight|droplight/i.test(name)
   // emission-only materials (black base, _Emission colour + emissionmask): the crystal props
   const emissive=Boolean(co._Emission)&&(!co._Color||co._Color[0]+co._Color[1]+co._Color[2]<.05)
-  const gain=light?Math.min(4.5,glow*.65):emissive?Math.min(4.5,glow):Math.min(1.45,glow*.12)
+  const gain=light?Math.min(4.5,glow*.65):emissive?Math.min(1.6,glow*.6):Math.min(1.45,glow*.12)
   if(/poster|largesign|billboard_01a/i.test(name)){
     m.emissiveMap=map
     m.emissive.setRGB(.57,.48,.42)
@@ -73,7 +73,7 @@ function sceneMaterial(name,data,def,map,normal,special,room){
       arenaThreshold:{value:cut?fl._AlphaClipThr??.4:0},nightWeight:room.nightWeight,
       radiance:{value:emission.clone().multiplyScalar(gain)},
       lampCore:{value:light ? .46 : 0},
-      emissiveCore:{value:emissive ? 1 : 0},
+      emissiveCore:{value:0},
     })
     if(special)shader.defines.ARENA_MASK=1
     if(emissive)shader.defines.EMISSIVE_ALBEDO=1
@@ -89,6 +89,13 @@ function sceneMaterial(name,data,def,map,normal,special,room){
         #ifdef USE_NORMALMAP
           float polish=texture2D(normalMap,vNormalMapUv).a*arenaGain.y;
           roughnessFactor=clamp(1.-polish*.81,.31,.96);
+        #endif
+      `)
+      .replace('#include <emissivemap_fragment>',`
+        #include <emissivemap_fragment>
+        #ifdef EMISSIVE_ALBEDO
+          float fres=pow(1.-clamp(dot(normalize(normal),normalize(vViewPosition)),0.,1.),2.5);
+          totalEmissiveRadiance+=vec3(.20,.52,1.)*fres*1.1;
         #endif
       `)
       .replace('#include <metalnessmap_fragment>',`
@@ -108,10 +115,16 @@ function sceneMaterial(name,data,def,map,normal,special,room){
         #endif
         #ifdef EMISSIVE_ALBEDO
           // emission-only props (black _Color, _Emission + albedo atlas): the
-          // albedo texture carries the crystal colour, _Emission tints the glow.
-          // Always on — the day profile drives EmissionWeight to 0, but these
-          // crystals stay lit in daylight in the game.
-          totalEmissiveRadiance+=radiance*texture2D(map,vMapUv).rgb;
+          // albedo atlas carries the crystal's blue gradient, the emission mask
+          // modulates where it glows. Always on — the day profile drives
+          // EmissionWeight to 0, but these crystals stay lit in daylight.
+          vec3 alb=texture2D(map,vMapUv).rgb;
+          #ifdef ARENA_MASK
+            float glowMask=texture2D(arenaMask,vMapUv).r;
+          #else
+            float glowMask=1.;
+          #endif
+          totalEmissiveRadiance+=alb*radiance*(.30+.70*glowMask);
         #endif
       `)
   }
