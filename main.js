@@ -267,6 +267,28 @@ window.onkeydown=e=>{
 window.onkeyup=e=>keys.delete(e.code)
 window.onblur=()=>{keys.clear();turn=0}
 await mountCharacter(charSel.value)
+ // remember where you were: a plain refresh returns to the same spot. Gate
+ // arrivals (from/via) and explicit entries keep their authored landing.
+ const posKey='srd.pos.'+(new URLSearchParams(location.search).get('scene')||'default')
+ const posParams=new URLSearchParams(location.search)
+ function savePos(){
+  if(!model||travel?.busy)return
+  try{localStorage.setItem(posKey,JSON.stringify({
+   x:+model.position.x.toFixed(3),y:+model.position.y.toFixed(3),z:+model.position.z.toFixed(3),
+   yaw:+model.rotation.y.toFixed(4)}))}catch{}
+ }
+ if(!posParams.has('from')&&!posParams.has('via')&&!posParams.has('entry')){
+  try{
+   const saved=JSON.parse(localStorage.getItem(posKey)||'null')
+   if(saved&&Number.isFinite(saved.x)&&Number.isFinite(saved.z)){
+    model.position.set(saved.x,Number.isFinite(saved.y)?saved.y:model.position.y,saved.z)
+    if(Number.isFinite(saved.yaw))model.rotation.y=saved.yaw
+    camera.reset()
+   }
+  }catch{}
+ }
+ setInterval(savePos,1000)
+ window.addEventListener('pagehide',savePos)
  const direction=new T.Vector3(),up=new T.Vector3(0,1,0),zero=new T.Vector3()
  let last=performance.now()
  r.setAnimationLoop(t=>{
