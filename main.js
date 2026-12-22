@@ -301,7 +301,7 @@ await mountCharacter(charSel.value)
   return
  }
  if(!paused&&!travel?.busy){
-   if(world?.arena)scene.userData.arenaSeconds=(scene.userData.arenaSeconds??0)+dt
+   if(world)scene.userData.stageSeconds=(scene.userData.stageSeconds??0)+dt
    direction.set(keys.has('KeyD')-keys.has('KeyA'),0,keys.has('KeyS')-keys.has('KeyW')).normalize().applyAxisAngle(up,camera.yaw)
    const riding=lift?.riding
    player.update(dt,riding?{direction:zero,run:false}:{direction,turn,run,preview:preview||(manual&&clips.walk)})

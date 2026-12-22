@@ -2,27 +2,13 @@ import {createServer} from 'node:http'
 import {createReadStream} from 'node:fs'
 import {readFile} from 'node:fs/promises'
 import {pipeline} from 'node:stream/promises'
-import {extname,resolve,relative,sep} from 'node:path'
+import {extname,resolve,sep} from 'node:path'
 import {configuration,indexDirectory,checkedPath,animationData} from './resources.mjs'
 import {sceneIndex} from './scene-index.mjs'
-import {museumProfile} from './museum.mjs'
 import {chapterFor} from './chapter-graph.mjs'
 import {environmentProfiles} from './env-profile.mjs'
 
-// Optional exhibition slides are separate from the SRD layout and PBR maps.
-// Publish only known PNGs inside the local scene directory.
 const artBase=resolve('data/scene')
-async function museumArt(config){
-  const slides=Object.entries(museumProfile().surfaces).filter(([k])=>k.startsWith('art'))
-  const files=await Promise.all(slides.map(async ([id,{map}])=>{
-    if(!config.root)return null
-    try{
-      const file=await checkedPath(artBase,{path:resolve(config.root,map)})
-      return [id,'/art/'+relative(artBase,file).split(sep).join('/')]
-    }catch{return null}
-  }))
-  return Object.fromEntries(files.filter(Boolean))
-}
 
 const mime={'.css':'text/css; charset=utf-8','.js':'text/javascript','.html':'text/html; charset=utf-8','.json':'application/json','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp'}
 const pages=new Set(['index.html','main.js','loader.js','animation.js','pose.js','toon.js','movement.js','camera.js','character.json','porter.glb'])
@@ -34,6 +20,7 @@ pages.add('collision.js')
 pages.add('gallery.js')
 pages.add('atmosphere.js')
 pages.add('post.js')
+pages.add('projection.js')
 pages.add('srd.js')
 pages.add('srd-loader.js')
 pages.add('srd-scene.js')
@@ -83,10 +70,6 @@ export const server=createServer(async(req,res)=>{
         if(manifest.requiresLayout&&!manifest.layout)throw Error('未加载到场景布局 '+sceneId)
         if(sceneId==='museum'||sceneId==='m305'||manifest.environmentModule){
           manifest.lighting=await environmentProfiles(config.environmentRoot,sceneId,manifest.environmentModule,manifest.name)
-        }
-        if(sceneId==='museum'){
-          manifest.exhibitArt=await museumArt(config)
-          manifest.icon=config.icon
         }
         manifest.yaw=manifest.yaw??config.yaw??0
         return res.end(JSON.stringify(manifest))

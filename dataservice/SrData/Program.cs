@@ -838,12 +838,11 @@ app.MapGet("/srd/layout/{id}", (string id) =>
     var sw = System.Diagnostics.Stopwatch.StartNew();
     if (!SceneCatalog.Valid(id)) return Results.BadRequest();
     var arena = id == "m305";
-    var modern = id != "museum";
     var def = catalog.Lookup(id);
     var blocks = catalog.Blocks(id);
     if (def == null) return Results.NotFound();
-    var stageFile = modern ? catalog.StageFile(id) : null;
-    var version = modern ? "_v12_" + SceneCatalog.Revision(def,blocks,stageFile) : "";
+    var stageFile = catalog.StageFile(id);
+    var version = "_v13_" + SceneCatalog.Revision(def,blocks,stageFile);
     var cacheFile = Path.Combine(cacheDir, "manifest_layout_" + id + version + ".json");
     if (File.Exists(cacheFile))
         return Results.Text(File.ReadAllText(cacheFile), "application/json");
@@ -855,17 +854,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
         var preview = blocks.Length == 0 ? def.module : null;
         var fullMap = cfg["FullMapPath"] ?? Path.Combine(Path.GetDirectoryName(indexPath)!, "sr_full.map");
         var pipeline = new LayoutPipeline(index,loader,la,EnsureCabMap,CabLookup,fullMap);
-        if (modern) placements = pipeline.Resolve(placements,chapter,preview);
-        else
-        {
-            // Preserve the legacy exhibition's hand-authored display slots.
-            foreach (var p in placements.DistinctBy(p=>p.stem))
-            {
-                var model = la.ResolveModelContainer(p.stem,chapter);
-                if (model != null) pipeline.models[p.stem] = model;
-                else pipeline.missing[p.stem] = "No model";
-            }
-        }
+        placements = pipeline.Resolve(placements,chapter,preview);
         if (placements.Count == 0)
             return Results.Json(new { error = "No placement data or indexed module" }, statusCode: 404);
         var byStem = pipeline.models;
@@ -878,6 +867,8 @@ app.MapGet("/srd/layout/{id}", (string id) =>
         var convErrors = new Dictionary<string, string>();
         var neededMatContainers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var bindingEvidence = new Dictionary<string, object>();
+        var projections = new Dictionary<string,Dictionary<string,object>>();
+        var projectionErrors = new Dictionary<string,string>();
         var matDir = LayoutPipeline.Dependencies(chapter) + "material/";
         var prefabDirP = LayoutPipeline.Folder(chapter) + "prefab/";
         foreach (var (stem,result) in pipeline.prefabs)
@@ -1169,6 +1160,22 @@ app.MapGet("/srd/layout/{id}", (string id) =>
             // and load them into the shared manager so texture PPtrs resolve for real.
             try { EnsureCabMap(texDir); } catch { }
             foreach (var ch in pipeline.chapters) EnsureCabMap(LayoutPipeline.Dependencies(ch) + "texture/");
+            foreach (var (stem,prefab) in pipeline.prefabs)
+            {
+                if (prefab.projectionError != null) projectionErrors[stem] = prefab.projectionError;
+                foreach (var track in prefab.projections)
+                {
+                    try
+                    {
+                        // Film masks live outside the chapter texture directory.
+                        EnsureCabMap("assets/asbres/posteffectstack/_dependencies/texture/");
+                        var control = Projection.Export(track,index,loader,CabLookup,StoreBlob);
+                        if (!projections.ContainsKey(stem)) projections[stem] = new();
+                        projections[stem][track.node] = control;
+                    }
+                    catch (Exception ex) { projectionErrors[stem] = ex.Message; }
+                }
+            }
             var preAm = sceneAssembler.LoadShared(matBundles);
             var texNeeded = new HashSet<(string block, long offset)>();
             foreach (var mf in preAm.assetsFileList)
@@ -1242,27 +1249,19 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                     var h = TexBlob(tname);
                     if (h == null) continue;
                     var key2 = te.Key.ToLowerInvariant();
-                    if (modern)
-                    {
-                        var slot = key2.Contains("albedo") || key2 is "_maintex" or "_basemap" ? "map"
-                            : key2.Contains("normal") ? "normal" : key2.TrimStart('_');
-                        // Preserve the primary PBR pair even if snow/detail is serialized last.
-                        var overlay = key2.Contains("snow") || key2.Contains("detail") ||
-                            tname!.Contains("_Grd_Snow_", StringComparison.OrdinalIgnoreCase);
-                        if (overlay && (slot == "map" || slot == "normal")) continue;
-                        var score = key2 is "_packalbedometal" or "_packnormalsmooth" or "_packalbedometalmap" or "_packnormalsmoothmap" ? 3 :
-                            key2.EndsWith("2") || key2.EndsWith("3") ? 1 : 2;
-                        if (priority.GetValueOrDefault(slot) >= score) continue;
-                        priority[slot] = score;
-                        entry[slot] = new { url = "/srd/blob/" + h, type = "texture", name = tname, property = te.Key,
-                            scale = new[] { te.Value.m_Scale.X, te.Value.m_Scale.Y },
-                            offset = new[] { te.Value.m_Offset.X, te.Value.m_Offset.Y } };
-                        continue;
-                    }
-                    var r = new { url = "/srd/blob/" + h, type = "texture" };
-                    if (key2.Contains("albedo") || key2 == "_maintex" || key2 == "_basemap") entry["map"] = r;
-                    else if (key2.Contains("normal")) entry["normal"] = r;
-                    else entry[key2.TrimStart('_')] = r;
+                    var slot = key2.Contains("albedo") || key2 is "_maintex" or "_basemap" ? "map"
+                        : key2.Contains("normal") ? "normal" : key2.TrimStart('_');
+                    // Preserve the primary PBR pair even if snow/detail is serialized last.
+                    var overlay = key2.Contains("snow") || key2.Contains("detail") ||
+                        tname!.Contains("_Grd_Snow_", StringComparison.OrdinalIgnoreCase);
+                    if (overlay && (slot == "map" || slot == "normal")) continue;
+                    var score = key2 is "_packalbedometal" or "_packnormalsmooth" or "_packalbedometalmap" or "_packnormalsmoothmap" ? 3 :
+                        key2.EndsWith("2") || key2.EndsWith("3") ? 1 : 2;
+                    if (priority.GetValueOrDefault(slot) >= score) continue;
+                    priority[slot] = score;
+                    entry[slot] = new { url = "/srd/blob/" + h, type = "texture", name = tname, property = te.Key,
+                        scale = new[] { te.Value.m_Scale.X, te.Value.m_Scale.Y },
+                        offset = new[] { te.Value.m_Offset.X, te.Value.m_Offset.Y } };
                 }
                 var colors = new Dictionary<string, object>();
                 foreach (var c in m.m_SavedProperties.m_Colors) colors[c.Key] = new[] { c.Value.R, c.Value.G, c.Value.B, c.Value.A };
@@ -1316,6 +1315,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
             instances,
             lift,
             bindingEvidence,
+            projections,
             preload = preload.Distinct().ToArray(),
             stats = new
             {
@@ -1326,7 +1326,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                 shadowOnly = pipeline.shadowOnly.Count, distantModels = pipeline.distant.Count,
                 missingMaps = layMats.Where(m => m.Value is Dictionary<string,object> entry && !entry.ContainsKey("map"))
                     .Select(m=>m.Key).ToArray(),
-                unresolvedReasons, bindingErrors,
+                unresolvedReasons, bindingErrors, projectionErrors,
                 unresolved = unresolved.Count,
                 convertErrors = convErrors.Count,
                 skipped,

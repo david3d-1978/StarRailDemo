@@ -1,9 +1,16 @@
 // Local integration test. Requires the running Node gateway and SrData service.
 import {chromium} from 'playwright'
+import {PNG} from 'playwright-core/lib/utilsBundle'
 import assert from 'node:assert/strict'
 import {mkdir,readdir,readFile} from 'node:fs/promises'
 
 const base='http://127.0.0.1:'+(process.env.PORT||5190)
+// MSAA resolves can round a channel one level differently after a pass change.
+function sameFrame(first,second){
+  const a=PNG.sync.read(first),b=PNG.sync.read(second)
+  if(a.width!==b.width||a.height!==b.height)return false
+  return a.data.every((v,i)=>Math.abs(v-b.data[i])<=1)
+}
 await mkdir('data/checks',{recursive:true})
 const browser=await chromium.launch({channel:'chrome'})
 try{
@@ -19,7 +26,8 @@ try{
     assert.equal(manifest.sceneId,id)
     assert.deepEqual(manifest.layout.instances,raw.instances)
     assert(raw.instances.length>0)
-    await page.goto(base+'/?scene='+id)
+    // The cabinet walk starts at the service spawn, not the chapter gate.
+    await page.goto(base+'/?scene='+id+(id==='museum'?'&entry=layout':''))
     await page.locator('#stats[data-ready=true]').waitFor()
     // Observe real Chromium events after handlers on the game document.
     await page.evaluate(()=>{
@@ -56,8 +64,8 @@ try{
           const box=new T.Box3().setFromObject(asset)
           const meshes=[]
           asset.traverseVisible(m=>{
-            if(m.isMesh)meshes.push({node:m.name,slots:[m.material].flat().map(mat=>
-              mat.visible&&mat.map&&!mat.userData.arenaFallback?mat.name:null)})
+            if(m.isMesh)meshes.push({node:m.name,path:m.userData.path,slots:[m.material].flat().map(mat=>
+              mat.visible&&!mat.userData.arenaFallback&&(mat.map||!mat.userData.def?.map)?mat.name:null)})
           })
           prefabs.push({id,yaw:-T.MathUtils.radToDeg(asset.rotation.y),position:asset.position.toArray(),centre:box.getCenter(new T.Vector3()).toArray(),
             size:box.getSize(new T.Vector3()).toArray(),meshes})
@@ -86,7 +94,7 @@ try{
     assert.equal(info.count,raw.instances.length)
     for(const {mesh} of Object.values(raw.assets))assert(requests.has(mesh),mesh)
     assert(info.toon&&info.height>1.5)
-    assert.equal(info.reflection,id==='museum')
+    assert.equal(info.reflection,false,'no legacy planar mirror on a layout')
     const pos=async()=> (await page.getAttribute('#stats','data-position')).split(',').map(Number)
     const start=await pos()
     const key=page.keyboard
@@ -98,26 +106,68 @@ try{
     await page.evaluate(()=>{document.getElementById('reset').click();document.getElementById('pause').click()})
     const baseline=await frame(id)
     if(id==='museum'){
-      assert(!info.invisible.some(name=>/artillery_01|grab_02|cabinet_03b|museum_railing|lobby_02/.test(name)))
+      assert.deepEqual(info.invisible,[])
+      assert.equal(raw.stats.skipped,0)
+      assert.equal(raw.stats.convertErrors,0)
+      assert.deepEqual(raw.stats.bindingErrors,{})
+      assert.deepEqual(raw.stats.unresolvedReasons,{})
+      assert.deepEqual(raw.stats.projectionErrors,{})
+      assert.equal(raw.stats.placements,1058)
+      assert.equal(raw.stats.resolvedPrefabs,230)
+      assert.equal(raw.stats.colliderReferences,32)
+      assert.equal(info.prefabs.length,1026)
+      let renderers=0
+      for(const {id,meshes} of info.prefabs){
+        const evidence=raw.bindingEvidence[id]
+        assert.equal(evidence.requested,evidence.resolved,id)
+        assert.equal(evidence.materialSource,'renderer',id)
+        assert.equal(meshes.length,evidence.renderers.length,id)
+        for(const {path,slots} of meshes){
+          const ref=evidence.renderers.find(r=>r.node===path)
+          assert(ref,id+' '+path)
+          assert(slots.length>=ref.slots.length&&ref.slots.length>0,id)
+          assert.deepEqual(slots,slots.map((_,i)=>ref.slots[Math.min(i,ref.slots.length-1)]),path)
+          for(const slot of slots){
+            const def=raw.materials[slot]
+            assert(def,slot)
+            if(!def.map)assert(def.floats._RefractionMode,slot)
+            for(const tex of [def.map,def.normal,def.specialmap]){
+              if(tex)assert(requests.has(tex.url),slot+' '+tex.name)
+            }
+          }
+          renderers++
+        }
+      }
+      assert.equal(renderers,1062)
+      console.log('Verified museum renderer slots',renderers)
       assert.deepEqual(start,[4.3,.67,-6.5])
       assert(info.walls>0)
       assert.deepEqual(info.cases,raw.instances.filter(i=>i.a.endsWith('cabinet_03b')).map(i=>-i.pos[0]))
-      assert.equal(await page.inputValue('#lighting'),'museum')
-      if(manifest.exhibitArt.art0){
-        assert(requests.has(manifest.exhibitArt.art0))
-        await page.evaluate(()=>document.querySelector('#projector').click())
-        assert(!baseline.equals(await frame('glass')),'projection switch')
-        await page.evaluate(()=>document.querySelector('#projector').click())
-      }
-      const mode=v=>page.evaluate(v=>{
-        const p=document.getElementById('pipeline')
-        p.value=v
-        p.dispatchEvent(new Event('change'))
-      },v)
-      await mode('ssr')
-      assert(!baseline.equals(await frame()),'planar fallback')
-      await mode('hybrid')
-      assert(baseline.equals(await frame()),'render round trip')
+      assert.equal(await page.inputValue('#timeOfDay'),'museum')
+      assert.equal(info.fallbacks.length,0)
+      assert(![...requests].some(url=>url.startsWith('/art/')))
+      assert(!requests.has('/srd/scene/museum'),'no extra fetch for guessed architecture slots')
+      const surfaces=await page.evaluate(()=>{
+        const scene=window.__scene
+        const materials=pattern=>scene.getObjectByName('srd_layout')
+          .getObjectsByProperty('isMesh',true).find(m=>pattern.test(m.name)).material
+        const pane=materials(/prop_cabinet_03b$/i)[1]
+        return {
+          glass:pane.transparent&&!pane.depthWrite&&pane.userData.def.floats._RefractionMode,
+          shadow:scene.children.some(o=>o.isDirectionalLight&&o.castShadow),
+          floor:materials(/lobby_01_floor_lod0/i)[5].userData.def.floats._EnableSSR,
+          legacy:!!(scene.getObjectByName('MuseumLighting')||scene.getObjectByName('MuseumProjectors'))
+        }
+      })
+      assert.deepEqual(surfaces,{glass:1,shadow:true,floor:1,legacy:false})
+      const setLighting=value=>page.locator('#timeOfDay').evaluate((select,value)=>{
+        select.value=value
+        select.dispatchEvent(new Event('change'))
+      },value)
+      await setLighting('squareNight')
+      assert(!sameFrame(baseline,await frame('museum-night')),'stage lighting switch')
+      await setLighting('museum')
+      assert(sameFrame(baseline,await frame('museum-return')),'lighting round trip')
       await page.evaluate(()=>document.getElementById('pause').click())
       await key.down('w')
       await page.waitForFunction(()=>Number(document.querySelector('#stats').dataset.position.split(',')[2])>1)

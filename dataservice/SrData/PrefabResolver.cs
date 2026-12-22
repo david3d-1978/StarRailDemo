@@ -13,7 +13,11 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
     const string Rock = "chap01_arch_under_rock_19_lod0";
     const string Whistle = "chap01_prop_bridgewhistle_01a_lod0";
     record Binding(string node, string model, bool fullMap, string mesh, string meshPathId, List<string> slots);
-    public record Result(string container, string source, byte[] bytes, List<string> materials, List<string> mats, object evidence);
+    public record Result(string container, string source, byte[] bytes, List<string> materials, List<string> mats, object evidence)
+    {
+        public List<Projection.Track> projections { get; } = new();
+        public string projectionError { get; set; }
+    }
 
     static bool Proxy(string name) => name.EndsWith("_SC",StringComparison.OrdinalIgnoreCase)
         || name.EndsWith("_AO",StringComparison.OrdinalIgnoreCase)
@@ -89,10 +93,20 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
         var materials = new List<string>();
         var renderers = new List<Binding>();
         var slotsByPath = new Dictionary<string,string[]>();
+        var rendererPaths = new Dictionary<long,string>();
+        var controls = new List<MonoBehaviour>();
+        var beams = new List<MonoBehaviour>();
         float? error = null;
         bool rockFallback = stem == Rock && source == "bounds";
         void Visit(GameObject go, string node)
         {
+            if (go.m_MeshRenderer != null) rendererPaths[go.m_MeshRenderer.m_PathID] = node;
+            foreach (var p in go.m_Components)
+            {
+                if (!p.TryGet<MonoBehaviour>(out var mb) || mb.m_Enabled == 0 || !mb.m_Script.TryGet(out var script)) continue;
+                if (script.m_ClassName == "MonoEffectProjectorImageControl") controls.Add(mb);
+                if (script.m_ClassName == "VolumetricLightBeam") beams.Add(mb);
+            }
             var refsForNode = go.m_MeshRenderer?.m_Materials ?? go.m_SkinnedMeshRenderer?.m_Materials;
             if (!Proxy(node) && refsForNode != null && Regex.IsMatch(go.m_Name,"^(water_|wave)",RegexOptions.IgnoreCase) &&
                 refsForNode.Any(p => p.m_FileID > 0 && lookup(Regex.Match(refs[p.m_FileID-1].pathName, @"CAB-([0-9a-f]{32})").Groups[1].Value) == null))
@@ -160,10 +174,26 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
         conv.RootFrame.LocalScale = Vector3.One;
         // Retain the existing single-renderer evidence fields for mine boxes.
         var single = renderers.Count == 1 ? renderers[0] : null;
-        return new Result(path, source, Serializers.SerializeModel(conv), materials, single?.slots,
+        var result = new Result(path, source, Serializers.SerializeModel(conv), materials, single?.slots,
             new { requested, resolved = path, source, fromBundle, maxBoundsError = error, omittedEffects, extendedSlots,
                 prefab = path, node = single?.node, meshPathId = single?.meshPathId, slots = single?.slots,
                 materialSource = rockFallback ? "family" : "renderer", renderers });
+        foreach (var control in controls)
+        {
+            try
+            {
+                var track = Projection.Read(control,rendererPaths,
+                    controls.Count == 1 && beams.Count == 1 ? beams[0] : null);
+                if (!slotsByPath.ContainsKey(track.node)) throw new InvalidDataException("Missing projected image mesh");
+                result.projections.Add(track);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
+            {
+                // An unsupported control must not discard the static prefab.
+                result.projectionError = ex.Message;
+            }
+        }
+        return result;
     }
 
     // A physics-only prefab has no MeshRenderer. Accept a shared collider

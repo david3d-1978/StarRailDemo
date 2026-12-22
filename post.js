@@ -122,6 +122,42 @@ vec3 viewPosition(vec2 uv){
   float z=projection[3][2]/(texture2D(surfaceDepth,uv).x*2.-1.+projection[2][2]);
   return z*vec3((2.*uv-1.)/vec2(projection[0][0],projection[1][1]),-1.);
 }
+#ifdef BEAM_COUNT
+struct Beam {
+  vec3 origin,axis,color;
+  vec4 cone;
+  float depthBlend,fresnel,exponent;
+};
+uniform Beam beams[BEAM_COUNT];
+uniform bool beamVisible;
+// Integrate only the visible segment of the cone. A wall or character
+// stops the ray at the same depth used for contact shading and reflection.
+vec3 scatter(Beam b,vec3 surface){
+  float depth=length(surface);
+  vec3 ray=surface/depth;
+  float range=b.cone.y;
+  vec3 center=b.origin+b.axis*(range*.5);
+  float reach=length(vec2(range*.5,b.cone.z+range*b.cone.w));
+  float along=dot(ray,center);
+  float span2=reach*reach-dot(center,center)+along*along;
+  if(span2<=0.)return vec3(0.);
+  float span=sqrt(span2),lo=max(0.,along-span),hi=min(depth,along+span);
+  if(hi<=lo)return vec3(0.);
+  float stepSize=(hi-lo)/16.,sum=0.;
+  for(int i=0;i<16;i++){
+    float d=lo+(float(i)+.5)*stepSize;
+    vec3 p=ray*d-b.origin;
+    float z=dot(p,b.axis);
+    if(z<=0.||z>=range)continue;
+    float radius=b.cone.z+z*b.cone.w;
+    float radial=length(p-z*b.axis)/max(radius,.0001);
+    float fade=1.-clamp((z-b.cone.x)/(range-b.cone.x),0.,1.);
+    sum+=pow(fade,b.exponent)*pow(max(0.,1.-radial*radial),b.fresnel)
+        *smoothstep(0.,max(.001,b.depthBlend),depth-d);
+  }
+  return b.color*sum*stepSize/range;
+}
+#endif
 // Reconstruct the visible hemisphere from scene depth. A short spiral
 // captures contact along the walls and under furniture without an AO atlas.
 float contact(){
@@ -162,6 +198,12 @@ void main(){
     vec4 mirror=softMirror(coord,pixel*vec2(1.,1.55)*(.8+rough*3.));
     c=c*(1.-reflection*mirror.a)+mirror.rgb*reflection;
   }
+  #ifdef BEAM_COUNT
+    if(beamVisible){
+      vec3 p=viewPosition(coord);
+      for(int i=0;i<BEAM_COUNT;i++)c+=scatter(beams[i],p)*max(vec3(0.),1.-c);
+    }
+  #endif
   c*=ev;
   if(strength>0.){
     vec3 glow=.36*halo(bloom0,pixel*1.1)+.26*halo(bloom1,pixel*2.3)+.20*halo(bloom2,pixel*4.8)
@@ -213,6 +255,33 @@ export function museumPost(renderer,reflector){
     levels:new T.Vector3(),shadowTint:new T.Vector3(),highTint:new T.Vector3(),
     ev:1,cool:0,grade:1,strength:0,reflection:0,bias:0,sat:1,contrast:1,warm:0})
   const quad=new T.Mesh(new T.PlaneGeometry(2,2),finish)
+  const frustum=new T.Frustum(),vp=new T.Matrix4(),bounds=new T.Sphere()
+  function updateBeams(volumes,view){
+    const u=finish.uniforms
+    if(!u.beams){
+      finish.defines.BEAM_COUNT=volumes.length
+      u.beamVisible={value:false}
+      u.beams={value:volumes.map(({beam:b})=>({
+        origin:new T.Vector3(),axis:new T.Vector3(),
+        color:new T.Color().fromArray(b.color).multiplyScalar(b.alphaOutside),
+        cone:new T.Vector4(b.start,b.end,b.radius,Math.tan(T.MathUtils.degToRad(b.angle/2))),
+        depthBlend:b.depthBlend,fresnel:b.fresnel,exponent:b.attenuation===1?2:1
+      }))}
+      finish.needsUpdate=true
+    }
+    frustum.setFromProjectionMatrix(vp.multiplyMatrices(view.projectionMatrix,view.matrixWorldInverse))
+    u.beamVisible.value=false
+    volumes.forEach(({node},i)=>{
+      const {origin,axis,cone}=u.beams.value[i]
+      node.getWorldPosition(origin)
+      node.getWorldDirection(axis)
+      bounds.center.copy(origin).addScaledVector(axis,cone.y*.5)
+      bounds.radius=Math.hypot(cone.y*.5,cone.z+cone.y*cone.w)
+      if(frustum.intersectsSphere(bounds))u.beamVisible.value=true
+      origin.applyMatrix4(view.matrixWorldInverse)
+      axis.transformDirection(view.matrixWorldInverse)
+    })
+  }
   quad.frustumCulled=false
   function draw(material,rt){
     quad.material=material
@@ -225,6 +294,7 @@ export function museumPost(renderer,reflector){
     pixel.set(1/size.x,1/size.y)
     renderer.setRenderTarget(source)
     renderer.render(scene,view)
+    if(scene.userData.projectionVolumes?.length)updateBeams(scene.userData.projectionVolumes,view)
     const {f={},v={},b={}}=profile||{}
     const ev=2**(preset.exposure??0),bias=f.SSRRoughnessBias??0
     if(amount>0){

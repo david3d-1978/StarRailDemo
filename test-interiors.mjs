@@ -79,7 +79,8 @@ try{
       }
     }
     const start=await pos()
-    assert(start.every(Number.isFinite)&&Math.abs(start[1]-(await page.evaluate(()=>window.__travel?.landing?.anchor.point[1]??0)))<.3,id+' floor '+start)
+    const floor=manifest.chapter?.defaults?.[id]?.point[1]??0
+    assert(start.every(Number.isFinite)&&Math.abs(start[1]-floor)<.3,id+' floor '+start)
     await page.keyboard.press('h')
     await page.waitForTimeout(350)
     await shot(id,'spawn')

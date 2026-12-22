@@ -26,7 +26,8 @@ npm start
 
 - [大矿区](http://127.0.0.1:5190/?scene=m201) 和 [磐岩镇](http://127.0.0.1:5190/?scene=undercity) 优先使用 RuntimeFloor 指定的出生锚点，调试自动选点可加 &entry=auto。在面板切换白天和夜晚，也可用 [夜间大矿区](http://127.0.0.1:5190/?scene=m201&time=night) 或 [夜间磐岩镇](http://127.0.0.1:5190/?scene=undercity&time=night) 直接进入。执行 `node test-large-scenes.mjs --compare` 可复测同机位的绘制成本，以及移动、返程和复位。
 - [机械屋](http://127.0.0.1:5190/?scene=machinehouse) 和 [歌德宾馆](http://127.0.0.1:5190/?scene=hotel) 使用通用布局加载器。宾馆左上角可切换 [大堂](http://127.0.0.1:5190/?scene=hotel_lobby)、[走廊](http://127.0.0.1:5190/?scene=hotel_corridor)、[客房](http://127.0.0.1:5190/?scene=hotel_room)，切换时重新加载对应区域。新场景的布局目录和排查方法见 [通用场景接入](dataservice/API.md#通用场景接入)，本地回归命令为 `node test-interiors.mjs`。
-- [博物馆](http://127.0.0.1:5190/?scene=museum) 使用后端布局、网格和材质。网页服务从本地 `environmentRoot` 补充 V2 光照，从 `root` 下的 `texture/effecttextures` 读取可选的投影画作。目录示例见下文。关闭「展柜投影」可以看到玻璃柜里的展品。缺少画作时自动显示玻璃柜。
+- [博物馆](http://127.0.0.1:5190/?scene=museum) 使用通用布局渲染和服务端 V2 环境。在「环境」中可切换光照。默认从章节入口进入，已有存档时恢复当前位置。可用[展厅调试入口](http://127.0.0.1:5190/?scene=museum&entry=layout)直接检查展柜玻璃与地板反射。服务模式不加载旧版展柜投影和镜像平面。
+- [后室动态投影](http://127.0.0.1:5190/?scene=museum&entry=projection) 的调试站位由原始投影平面和碰撞地面计算。在面板的「投影片组」中切换三组原图或第三组的男主版本。H 隐藏面板，「暂停」冻结换页和胶片效果。运行 `node test-projection.mjs` 检查贴图、切换曲线、替换图和光束。
 - [旧武器试验场](http://127.0.0.1:5190/?scene=m305) 从铆钉镇方向的原始入口进入。可选[上层起点](http://127.0.0.1:5190/?scene=m305&entry=upper)，也可以直接测试 [升降台前](http://127.0.0.1:5190/?scene=m305&entry=lift)、[下层擂台](http://127.0.0.1:5190/?scene=m305&entry=ring) 或 [原始楼梯](http://127.0.0.1:5190/?scene=m305&entry=stairs)。选择测试起点会重新加载场景，乘梯过程中保持同一场景。
 - 从上层入口沿中央楼梯下行，按右上角提示用 G 转动镜头，用 W 前往下一处路标。到升降台前，若平台不在本层，按 F 呼叫。走入发光圆环按 F 乘梯。到站后向前出梯，再沿桥前进，走金属坡道上擂台。G 只调整朝向，F 和 G 的提示按钮也可以点击。H 隐藏面板和指引。
 - `node test-lift.mjs` 从上层步行到擂台并返回，`node test-lift.mjs --call` 从下层验证呼梯与空井防护。`node test-lift.mjs --video --roundtrip` 录制完整往返到 `data/checks/lift-trip.mp4`。详见 [m305 资源与通行核查](dataservice/M305.md)。

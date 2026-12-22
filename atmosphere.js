@@ -111,6 +111,16 @@ function direction([pitch,yaw]){
   return new T.Vector3(Math.sin(y)*Math.cos(x),Math.sin(x),-Math.cos(y)*Math.cos(x)).normalize()
 }
 
+// Fade both at the distance limit and at the first excluded fixture. An
+// equal-distance swap then replaces a dark light instead of a bright one.
+// Inputs are squared metres, or normalized by range for indoor emitters.
+function lampWeight(d,limit){
+  const distanceFade=T.MathUtils.smoothstep(d,225,900)
+  const budgetFade=limit>0&&Number.isFinite(limit)?T.MathUtils.smoothstep(d,limit*.65,limit):0
+  return (1-distanceFade)*(1-budgetFade)
+}
+const lightBudget=10
+
 // Direct rendering comparison and the exported M305 exploration profile share
 // one SRD scene. Only a bounded pool of nearby practical lights is evaluated.
 export function arenaLighting(renderer,scene,sun,profile){
@@ -145,7 +155,7 @@ export function arenaLighting(renderer,scene,sun,profile){
   scene.add(sky)
   const contact=contactShadow(scene)
   const accents=[]
-  const pool=Array.from({length:6},()=>new T.PointLight(0xffaa64,0,10,2))
+  const pool=Array.from({length:lightBudget},()=>new T.PointLight(0xffaa64,0,10,2))
   scene.add(sun.target,...pool)
   for(const prop of scene.getObjectByName('srd_layout')?.children||[]){
     if(/bdp_boxingring/i.test(prop.userData.layoutAsset)&&prop.position.y<0){
@@ -244,7 +254,7 @@ export function arenaLighting(renderer,scene,sun,profile){
       light.position.copy(item.position)
       light.color.set(item.spot?0x87cfff:item.sign?0xff9651:0xffaa63)
       light.distance=item.spot?22:14
-      light.intensity=(item.spot?90:item.sign?25:8)*(1-T.MathUtils.smoothstep(item.d,64,484))
+      light.intensity=(item.spot?90:item.sign?25:8)*lampWeight(item.d,fixtures[pool.length]?.d)
     }
     look.exposure=(f.Exposure??0)+Number($('arenaEV').value)
     finish(scene,view,look,profile,'ssr',Number($('arenaBloom').value),0,1)
@@ -258,6 +268,11 @@ export function stageLighting(renderer,scene,sun,profiles=[],large=false){
   const u=scene.userData.roomUniforms
   const hemi=scene.children.find(o=>o.isHemisphereLight)
   const look={cool:.55,exposure:-.08,occlusion:large?0:1.65,sat:1.65,contrast:1.30,warm:1.0}
+  const layout=scene.getObjectByName('srd_layout')??scene
+  const needsFill=({b,v,f})=>b.InDoor&&v.SceneLightColor.every(c=>c===0)&&f.AmbientIntensity<1
+  const hasIndirect=profiles.some(needsFill)
+  const casters=[]
+  if(hasIndirect)layout.traverse(o=>{if(o.isMesh&&o.castShadow)casters.push(o)})
   let profile
   const selector=document.getElementById('timeOfDay')
   function apply(next){
@@ -301,6 +316,31 @@ export function stageLighting(renderer,scene,sun,profiles=[],large=false){
     look.sat=night?1.15:1.65
     look.contrast=night?1.18:1.30
     look.warm=night?.3:1.0
+    // Low ambient interiors rely on baked light which isn't in the layout.
+    // White-balance the ambient ramp separately from the character key.
+    const indirect=needsFill(next)
+    u.indoorFill.value=indirect?1:0
+    look.cool=indirect ? .09 : .55
+    look.occlusion=large?0:indirect?2.2:1.65
+    look.reflection=indirect ? .12*(f.SSRIntensity??0) : 0
+    for(const mesh of casters)mesh.castShadow=!indirect
+    if(indirect){
+      const white=new T.Color().fromArray(v.MainLightColor)
+      hemi.color.lerp(white,.65).multiply(new T.Color(1.07,1,.93))
+      hemi.groundColor.lerp(white,.66)
+      hemi.intensity=Math.PI*f.AmbientIntensity*.54
+      scene.environmentIntensity*=f.RefProbeBlendWeight??1
+      scene.userData.characterLight.multiply(fill.clone().lerp(white,.66))
+      u.upperMist.value.convertSRGBToLinear()
+      look.sat=1.02
+      look.contrast=1.035
+      look.warm=.28
+      // Reuse the unlit directional light for the actor's shadow map.
+      sun.position.copy(scene.userData.characterKey)
+      sun.position.x*=.35
+      sun.position.normalize().multiplyScalar(25).add(sun.target.position)
+      sun.castShadow=true
+    }
     document.getElementById('areaLight').title=profile.file
   }
   if(profiles.length>1){
@@ -312,16 +352,35 @@ export function stageLighting(renderer,scene,sun,profiles=[],large=false){
   }
   apply(profiles.find(p=>p.id===selector.value)||profiles[0])
   const fixtures=[]
-  for(const prop of scene.getObjectByName('srd_layout').children){
-    if(!/lamp|droplight|chandelier/i.test(prop.userData.layoutAsset))continue
+  for(const prop of layout.children){
+    const id=prop.userData.layoutAsset
+    const spot=/spotlight/i.test(id)
+    if(!/lamp|droplight|chandelier/i.test(id)&&!(hasIndirect&&spot))continue
+    if(hasIndirect&&/chain/i.test(id))continue
     const box=new T.Box3().setFromObject(prop)
     if(box.isEmpty())continue
     const p=box.getCenter(new T.Vector3())
-    const high=/droplight|chandelier/i.test(prop.userData.layoutAsset)
-    p.y=high?box.min.y-.12:box.max.y-.04
-    fixtures.push({p,high,d:0})
+    const high=/droplight|chandelier/i.test(id)
+    p.y=high||spot?box.min.y-.12:box.max.y-.04
+    if(!hasIndirect){
+      fixtures.push({p,high,d:0,order:fixtures.length})
+      continue
+    }
+    // Use the emitter's footprint rather than a fixed room position. Power
+    // scales with area to compensate for inverse-square attenuation.
+    const span=Math.max(box.max.x-box.min.x,box.max.z-box.min.z)
+    const range=high?Math.max(16,span*4.8):spot?14:9
+    const def=prop.getObjectsByProperty('isMesh',true)
+      .flatMap(o=>o.material).find(m=>m.userData.def?.colors)?.userData.def
+    const emission=spot?def?.colors._EmissionColorNight:def?.colors._EmissionColor
+    const color=new T.Color(0xffcf8e)
+    if(emission)color.fromArray(emission).convertSRGBToLinear()
+    if(!spot)color.multiply(new T.Color(1,.78,.48))
+    const gain=T.MathUtils.clamp(def?.floats?._EmissionIntensity??2,1,3)
+    const power=high?span*span*gain*2.35:spot?40:gain*4
+    fixtures.push({p,high,spot,range,power,color,d:0,order:fixtures.length})
   }
-  const pool=fixtures.slice(0,6).map(()=>{
+  const pool=fixtures.slice(0,hasIndirect?18:lightBudget).map(()=>{
     const light=new T.PointLight(0xffcf8e,0,9,2)
     scene.add(light)
     return light
@@ -330,15 +389,31 @@ export function stageLighting(renderer,scene,sun,profiles=[],large=false){
   const finish=museumPost(renderer,null)
   return {render(view){
     shadow.position.copy(sun.target.position).y+=.026
-    for(const x of fixtures)x.d=x.p.distanceToSquared(sun.target.position)
-    fixtures.sort((a,b)=>a.d-b.d)
+    const indoor=u.indoorFill.value>0
+    let direct=0
+    for(const x of fixtures){
+      x.d=x.p.distanceToSquared(sun.target.position)
+      if(indoor){
+        if(x.high)direct=Math.max(direct,x.power/Math.max(1,x.d))
+        x.d*=100/(x.range*x.range)
+      }
+      else if(x.spot)x.d=Infinity
+    }
+    if(indoor)sun.shadow.intensity=(profile.f.ShadowStrength??1)*T.MathUtils.smoothstep(direct,.12,2.4)
+    fixtures.sort((a,b)=>a.d-b.d||a.order-b.order)
+    const active=indoor?pool.length:Math.min(pool.length,lightBudget)
+    const limit=fixtures[active]?.d
     pool.forEach((light,i)=>{
       const x=fixtures[i]
       light.position.copy(x.p)
-      light.distance=x.high?18:7
-      light.intensity=(x.high?17:large?12:4.5)*(1-T.MathUtils.smoothstep(x.d,100,480))
+      light.distance=indoor?x.range:x.high?18:7
+      if(indoor)light.color.copy(x.color)
+      else light.color.setHex(0xffcf8e)
+      const power=indoor?x.power:x.high?17:large?12:4.5
+      light.intensity=power*lampWeight(x.d,limit)
+      light.visible=i<active
     })
-    finish(scene,view,look,profile,'ssr',.23,0,1)
+    finish(scene,view,look,profile,'ssr',indoor ? .34 : .23,look.reflection,1)
   }}
 }
 

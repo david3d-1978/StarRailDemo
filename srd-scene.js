@@ -1,14 +1,13 @@
 import * as T from 'three'
 import {buildModel,buildTexture} from './srd.js'
-import {environmentMaterial,packedMaterial,splitStairs,stairMaterial,installReflection} from './gallery.js'
+import {environmentMaterial} from './gallery.js'
 import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js'
-import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {bakeCollision} from './collision.js'
 import {arenaLift} from './arena-lift.js'
+import {projectionMaterial,bindProjectionVolumes} from './projection.js'
 
 // Scene loading for data-service manifests (type 'scene').
-// Server provides world-space static meshes + real material data;
-// client applies the hand-tuned gallery shader treatments by material name keywords.
+// Streamed parts and layout instances use the same service PBR materials.
 
 async function get(url){
   const res=await fetch(url,{signal:AbortSignal.timeout(120000)})
@@ -61,19 +60,23 @@ function sceneMaterial(name,data,def,map,normal,special,room){
     m.polygonOffsetUnits=-1
   }
   const emission=new T.Color().fromArray(co._EmissionColorNight||co._EmissionColor||co._Emission||[1,.78,.48])
-  const cut=fl._AlphaTest_On||/ironnet|wirerack|poster/i.test(name)
+  // Foliage cards declare a clip threshold without the usual alpha-test flag.
+  const cut=fl._AlphaTest_On||/ironnet|wirerack|poster/i.test(name)||
+    (fl._AlphaClipThr>0&&/_pl_|_flower$/i.test(name))
   if(/glass/i.test(name)){
     m.transparent=true;m.opacity=.23;m.depthWrite=false
   }
   const rack=/bds_wirerack_11/i.test(name)
-  m.customProgramCacheKey=()=>'arena-pbr-'+Boolean(special)+'-'+rack+'-'+emissive
+  m.customProgramCacheKey=()=>'stage-pbr-'+Boolean(special)+'-'+rack+'-'+emissive+'-'+data.ssr
   m.onBeforeCompile=shader=>{
     Object.assign(shader.uniforms,{
       arenaMask:{value:special},arenaGain:{value:new T.Vector2(data.metal,data.smoothness)},
       arenaThreshold:{value:cut?fl._AlphaClipThr??.4:0},nightWeight:room.nightWeight,
       radiance:{value:emission.clone().multiplyScalar(gain)},
       lampCore:{value:light ? .46 : 0},
-      emissiveCore:{value:0},
+      indoorFill:room.indoorFill,
+      artGain:{value:/painting/i.test(name)?Math.min(.6,(fl._EmissionIntensity??0)*.135):0},
+      emissionMode:{value:fl._EmissionMode??0},
     })
     if(special)shader.defines.ARENA_MASK=1
     if(emissive)shader.defines.EMISSIVE_ALBEDO=1
@@ -82,8 +85,29 @@ function sceneMaterial(name,data,def,map,normal,special,room){
       uniform vec2 arenaGain;
       uniform vec3 radiance;
       uniform sampler2D arenaMask;
-      uniform float arenaThreshold,nightWeight,lampCore,emissiveCore;
+      uniform float arenaThreshold,nightWeight,lampCore,indoorFill;
+      uniform float artGain,emissionMode;
     `+shader.fragmentShader
+      .replace('#include <shadowmap_pars_fragment>',`
+        #include <shadowmap_pars_fragment>
+        #include <shadowmask_pars_fragment>
+      `)
+      .replace('#include <opaque_fragment>',`
+        // With no scene sun, only the movable actor casts a shadow. Modulate
+        // the indirect term too, leaving the fixtures themselves luminous.
+        if(indoorFill>0.){
+          vec3 lit=totalDiffuse+min(totalSpecular,vec3(.036));
+          float up=transformDirectionByInverseViewMatrix(nonPerturbedNormal,viewMatrix).y;
+          // Approximate bounce onto downward-facing surfaces under a balcony.
+          lit+=sqrt(max(diffuseColor.rgb,vec3(0.)))*smoothstep(.65,1.,-up)*vec3(.045,.043,.04);
+          // A point proxy lies close to its own housing. Compress the
+          // reflected hotspot before adding the authored emission mask.
+          if(lampCore>0.)lit/=1.+lit*2.5;
+          lit*=mix(.12,1.,getShadowMask());
+          outgoingLight=mix(outgoingLight,lit+totalEmissiveRadiance,indoorFill);
+        }
+        #include <opaque_fragment>
+      `)
       .replace('#include <roughnessmap_fragment>',`
         float roughnessFactor=roughness;
         #ifdef USE_NORMALMAP
@@ -101,6 +125,7 @@ function sceneMaterial(name,data,def,map,normal,special,room){
       .replace('#include <metalnessmap_fragment>',`
         float metalnessFactor=clamp(diffuseColor.a*arenaGain.x,0.,.85);
         diffuseColor.a=opacity;
+        totalEmissiveRadiance+=diffuseColor.rgb*artGain*indoorFill;
         #ifdef RACK_BANDS
           // The rack atlas has saturated paint swatches. Tone the bands to
           // match the brass fixtures without recolouring nearby pipework.
@@ -111,7 +136,9 @@ function sceneMaterial(name,data,def,map,normal,special,room){
         #ifdef ARENA_MASK
           vec4 mask=texture2D(arenaMask,vMapUv);
           if(mask.a<arenaThreshold)discard;
-          totalEmissiveRadiance+=radiance*mask.r*nightWeight*(diffuseColor.rgb+lampCore+emissiveCore);
+          vec3 balance=mix(vec3(1.),vec3(1.18,.78,.43),indoorFill*step(.01,lampCore));
+          totalEmissiveRadiance+=radiance*balance*mask.r*nightWeight*(diffuseColor.rgb+lampCore);
+          if(emissionMode==2.)totalEmissiveRadiance+=diffuseColor.rgb*indoorFill*nightWeight;
         #endif
         #ifdef EMISSIVE_ALBEDO
           // emission-only props (black _Color, _Emission + albedo atlas): the
@@ -127,6 +154,12 @@ function sceneMaterial(name,data,def,map,normal,special,room){
           totalEmissiveRadiance+=alb*radiance*(.30+.70*glowMask);
         #endif
       `)
+    // The HDR pass reserves alpha for roughness on reflective, upward faces.
+    if(data.ssr&&!m.transparent)shader.fragmentShader=shader.fragmentShader.replace('#include <dithering_fragment>',`
+      #include <dithering_fragment>
+      if(indoorFill>0.&&transformDirectionByInverseViewMatrix(nonPerturbedNormal,viewMatrix).y>.98)
+        gl_FragColor.a=.1+.55*roughnessFactor;
+    `)
   }
   return m
 }
@@ -152,12 +185,6 @@ function museumScene(config){
 }
 
 export function createSrdSceneLoader(config,warn,scene){
-  // museum hall treatments (vault/pool/wash/marble inlay) only apply to the museum;
-  // other scenes render straight PBR with the game's own packed-channel values
-  // The old museum-only material heuristics are retired: museum renders through
-  // the same generic layout/material path as every other scene. slotsForMesh
-  // stays as a generic fallback when a mesh has no authored material names.
-  const isMuseumScene=false
   const arena=config.sceneId==='m305'||config.layout?.scene==='m305'
   const texCache=new Map()
   async function tex(ref,srgb){
@@ -186,9 +213,6 @@ export function createSrdSceneLoader(config,warn,scene){
     return null
   }
 
-  // materials: build lazily per real material name — gallery packedMaterial port.
-  // Unity material floats/colors arrive in the service manifest, so the gains are
-  // the game's own values, same as the export pipeline.
   const matCache=new Map()
   const uniforms=scene.userData.roomUniforms
   const finish=m=>uniforms?environmentMaterial(m,uniforms):m
@@ -196,19 +220,6 @@ export function createSrdSceneLoader(config,warn,scene){
     if(!matCache.has(id))matCache.set(id,Promise.resolve().then(create))
     return matCache.get(id)
   }
-  const accent=id=>unique('@'+id,()=>{
-    const m=({
-      gold:()=>mat(0xc49856,.73,.32),bronze:()=>mat(0x604536,.53,.45),
-      rope:()=>mat(0x992831,.02,.79),oak:()=>mat(0x593532,.08,.56),
-      patina:()=>mat(0x51616c,.62,.41),
-      window:()=>new T.MeshBasicMaterial({color:new T.Color(1.13,1.72,2.3),side:T.DoubleSide}),
-      caseGlass:()=>new T.MeshStandardMaterial({color:0x9accef,roughness:.26,transparent:true,
-        opacity:.095,depthWrite:false,side:T.FrontSide})
-    })[id]()
-    m.name=id
-    m.userData.museumFallback=true
-    return finish(m)
-  })
   async function materialFor(name){
     return unique(name,async()=>{
       const def=config.materials?.[name]
@@ -231,53 +242,36 @@ export function createSrdSceneLoader(config,warn,scene){
         tint:Array.isArray(color)?{r:color[0],g:color[1],b:color[2]}:color}
       const [map,normal]=await Promise.all([tex(def?.map,true),tex(def?.normal,false)])
       let slot=slotOf(name),m
-      if(isMuseumScene){
-        const prop=!/int_museum/i.test(name)
-        if(prop){
-          // A metal trim preset on every prop obliterates fabric and paint.
-          slot='prop'
-          data.metalness=.35
-          data.roughness=.66
-          data.smoothness*=.66
-        }
-        if(/carpet/i.test(name)){
-          data.metalness=0
-          data.roughness=.94
-          data.smoothness=.15
-        }
-        m=packedMaterial(slot,data,map,normal)
-        if(/carpet/i.test(name)){
-          // Retain the original weave and border, tint only the muted field.
-          const compile=m.onBeforeCompile
-          m.customProgramCacheKey=()=>'museum-rug'
-          m.onBeforeCompile=shader=>{
-            compile(shader)
-            shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`
-              #include <map_fragment>
-              float yarn=dot(diffuseColor.rgb,vec3(.213,.715,.072));
-              float edge=smoothstep(.12,.35,yarn);
-              diffuseColor.rgb=mix(vec3(.22,.026,.043)*(.54+6.8*yarn),vec3(1.1,.70,.30)*yarn,edge);
-            `)
-          }
-        }
-        if(/cabinet_03b/i.test(name))m.color.setRGB(.52,.55,.79)
-        if(/decopainting/i.test(name)&&map){
-          m.emissiveMap=map
-          m.emissive.setRGB(.38,.33,.30)
-        }
-      }else if(!map&&/window|glass/i.test(name)){
+      if(!map&&(/window|glass/i.test(name)||fl._RefractionMode)){
         // Refractive surfaces may carry only a reflection cube, no albedo map.
         m=mat(0x94c5df,.32,.16)
         m.transparent=true
         m.opacity=.31
+        if(co._ReflectionFallBackColor&&fl._RefractionMode){
+          m.color.fromArray(co._ReflectionFallBackColor)
+          if(fl._AlphaScale>0)m.opacity=Math.min(1,fl._AlphaScale)
+        }
         m.depthWrite=false
         m.side=T.DoubleSide
+        // Some glass renderers have no albedo, but still reference a cutout
+        // in Special.A. Test the authored mask before applying glass opacity.
+        if(fl._AlphaTest_On&&def?.specialmap){
+          m.alphaMap=await tex(def.specialmap,false)
+          if(m.alphaMap){
+            m.customProgramCacheKey=()=>'stage-glass-cutout'
+            m.onBeforeCompile=shader=>{
+              shader.uniforms.cutoff={value:fl._AlphaClipThr??.4}
+              shader.fragmentShader='uniform float cutoff;\n'+shader.fragmentShader.replace(
+                '#include <alphamap_fragment>','if(texture2D(alphaMap,vAlphaMapUv).a<cutoff)discard;')
+            }
+          }
+        }
       }else if(map&&/fakeskybox/i.test(name)){
         m=new T.MeshBasicMaterial({map,side:T.DoubleSide,depthWrite:false})
       }else if(map){
         const special=await tex(def.specialmap||def.emissionmask,false)
         m=sceneMaterial(name,data,def,map,normal,special,uniforms)
-        if(config.requiresLayout&&/window/i.test(name)&&fl._RefractionMode){
+        if(/window|glass/i.test(name)&&fl._RefractionMode){
           m.transparent=true
           m.opacity=fl._AlphaScale??.43
           m.depthWrite=false
@@ -323,7 +317,7 @@ export function createSrdSceneLoader(config,warn,scene){
       m.color.setScalar(f._EmissionScale??1)
       if(!next||f._UseThirdTex===0)return m
       const phase={value:0}
-      m.onBeforeRender=()=>{phase.value=(scene.userData.arenaSeconds??0)/6+(f._Progress??0)}
+      m.onBeforeRender=()=>{phase.value=(scene.userData.stageSeconds??0)/6+(f._Progress??0)}
       m.customProgramCacheKey=()=>'arena-trivision'
       m.onBeforeCompile=shader=>{
         Object.assign(shader.uniforms,{
@@ -361,13 +355,18 @@ export function createSrdSceneLoader(config,warn,scene){
       }
       mesh.receiveShadow=!/fakeskybox/i.test(part.name)
       mesh.castShadow=mesh.receiveShadow
-      const slots=slotsForMesh(mesh.name)
+      const slots=part.source?null:slotsForMesh(mesh.name)
       const base=mesh.name.replace(/_?lod\d*$/i,'').toLowerCase()
       const keys=Object.keys(config.materials||{})
       const stemKey=keys.find(k=>k.toLowerCase()==='m_'+base)||
-        (!isMuseumScene&&keys.find(k=>k.toLowerCase().includes(base.replace(/^chap01_/,''))))
+        keys.find(k=>k.toLowerCase().includes(base.replace(/^chap01_/,'')))
       const mats=await Promise.all([mesh.material].flat().map(async (fallback,i)=>{
         const bound=part.mats?.[i]||mesh.userData.materialNames[i]
+        const track=config.layout?.projections?.[part.name]?.[mesh.userData.path]
+        if(track&&i===0&&config.materials[bound]?.map){
+          const surface=await projectionMaterial(scene,track,bound,config.materials[bound],tex,warn)
+          if(surface)return finish(surface)
+        }
         if(arena){
           const monitor=base.endsWith('trivisionbillboard')
           const embedded=part.source&&mesh.userData.materialNames[i]
@@ -430,39 +429,16 @@ export function createSrdSceneLoader(config,warn,scene){
           })
         }
         if(bound&&config.materials?.[bound])return materialFor(bound)
-        const slot=slots?.[i]
-        if(isMuseumScene){
-          if(slot==='glass')return accent('window')
-          if(slot==='gold'||slot==='bronze')return accent(slot)
-          if(/decopainting/i.test(base)&&mesh.geometry.groups.length>1&&i===0)return accent('gold')
-          if(/museum_railing_01a/i.test(base))return accent(i===1?'rope':'gold')
-          if(/museum_railing_01b/i.test(base))return accent('gold')
-          if(/cabinet_03b/i.test(base)&&i===1)return accent('caseGlass')
-        }
-        if(isMuseumScene){
-          // These two display pieces have no complete base material in the
-          // current layout. Do not treat a terrain snow overlay as base paint.
-          if(base.endsWith('_grab_02')&&/_snow$/i.test(part.mat))return accent('bronze')
-          if(!part.mat&&!stemKey){
-            if(base.endsWith('_artillery_01'))return accent('patina')
-            if(/_(drawer_02|desk_02|bookshelf_0[45]|cabinet_07)$/.test(base))return accent(i===0?'oak':'bronze')
-          }
-        }
-        const key=(slot&&materialKeyFor(slot))||part.mat||stemKey
+        // Only prefix-enumerated FBX files lack the prefab's renderer slots.
+        const atlas=slots?.[i]&&materialKeyFor(slots[i])
+        if(atlas)return materialFor(atlas)
+        const key=part.mat||stemKey
         if(key)return materialFor(key)
         // An unbound prop is safer left hidden than painted with a random atlas.
         fallback.visible=false
         return fallback
       }))
       mesh.material=mats.length>1?mats:mats[0]
-      const stairSlot=base.endsWith('lobby_01a')?1:base.endsWith('lobby_02_railing')?3:
-        /lobby_(01b|02a)$/.test(base)?0:null
-      if(isMuseumScene&&stairSlot!==null){
-        const stone=await materialFor(materialKeyFor('stone'))
-        const stairs=await Promise.all(['tread','riser','skirting'].map(id=>
-          unique('@'+id,()=>finish(stairMaterial(stone,id)))))
-        splitStairs(mesh,mats,...stairs,stairSlot)
-      }
     }
     return {root,meshes}
   }
@@ -498,7 +474,7 @@ const slotTable=(()=>{
   put('Lobby_02','_railing','gold bronze trim trim')
   put('Lobby_01','_floor','bronze wood ceiling roof stone stone')
   put('Lobby_01','_roof','ceiling')
-  put('Lobby_01','a','trim trim cool gold warm panels')
+  put('Lobby_01','a','trim trim trim cool warm panels')
   put('Lobby_01','b','panels cool ceiling roof trim ceiling')
   put('Lobby_01','c','roof glass gold panels panels')
   put('Lobby_01','_railing','gold bronze')
@@ -538,274 +514,7 @@ function slotsForMesh(meshName){
   return best?slotTable[best]:null
 }
 
-// ---- exhibit furnishings (dressRoom port from gallery.js) ----
 const mat=(color,metalness=0,roughness=.6)=>new T.MeshStandardMaterial({color,metalness,roughness,side:T.DoubleSide})
-
-function furnitureMaterials(){
-  const m=new Map([
-    ['gold',mat(0xc49856,.73,.32)],['bronze',mat(0x604536,.53,.45)],
-    ['oak',mat(0x4c2c27,.12,.55)],['ink',mat(0x142137,.22,.42)],
-    ['light',new T.MeshBasicMaterial({color:new T.Color(3.8,2.5,1.12)})],
-  ])
-  return m
-}
-
-// projector photo paintings: served statically from the museum export via /art/
-const artTextures=new Map()
-async function artMaterial(id){
-  if(artTextures.has(id))return artTextures.get(id)
-  const names=['01_1','01_2','01_3','02_1','02_2','02_3','03_1','03_2','03_3','04_1']
-  const file='export_stt_museum/assets/asbres/stages/originalrespos/chapter01/_dependencies/texture/effecttextures/Museum_projector_photo'+names[id]+'.png'
-  const promise=(async()=>{
-    const t=await new T.TextureLoader().loadAsync('/art/'+file)
-    t.colorSpace=T.SRGBColorSpace
-    return new T.MeshBasicMaterial({map:t})
-  })().catch(()=>new T.MeshBasicMaterial({color:0x223344}))
-  artTextures.set(id,promise)
-  return promise
-}
-
-// Connected low box colliders mark small props omitted by the static export.
-function propBounds(geometry){
-  const p=geometry.attributes.position
-  const nodes=new Map(),edges=[]
-  for(let i=0;i<p.count;i++){
-    const v=new T.Vector3().fromBufferAttribute(p,i)
-    const key=v.toArray().map(n=>Math.round(n*1000)).join(',')
-    if(!nodes.has(key))nodes.set(key,{v,links:new Set()})
-    edges.push(nodes.get(key))
-    if(i%3===2){
-      for(const n of edges)for(const m of edges)n.links.add(m)
-      edges.length=0
-    }
-  }
-  const result=[]
-  for(const node of nodes.values()){
-    if(node.seen)continue
-    const box=new T.Box3(),connected=new Set([node])
-    for(const n of connected){
-      box.expandByPoint(n.v)
-      n.seen=true
-      for(const link of n.links)connected.add(link)
-    }
-    const size=box.getSize(new T.Vector3())
-    if(connected.size===8&&box.min.y<1.1&&box.max.y<3.55&&size.y>.6&&
-       size.x>.25&&size.z>.25&&Math.max(size.x,size.z)<9)result.push(box)
-  }
-  return result
-}
-
-// Reconstructed furnishings fill identifiable empty exhibit volumes in the
-// air-wall mesh. Ported verbatim from gallery.js.
-async function dressRoom(group,matFor,furniture,extras=false){
-  const sets=new Map()
-  function add(id,x,y,z,w,h,d,angle=0){
-    const g=new T.BoxGeometry(w,h,d)
-    g.rotateY(angle);g.translate(x,y,z)
-    if(!sets.has(id))sets.set(id,[])
-    sets.get(id).push(g)
-  }
-  function display(id,x,y,z,width,angle){
-    const frame=(id,w,h,depth,front,dy=0)=>add(id,x+front*Math.sin(angle),y+dy,z+front*Math.cos(angle),w,h,depth,angle)
-    frame('oak',width+.32,width/2+.32,.115,0)
-    frame('gold',width+.23,width/2+.23,.07,.068)
-    frame('ink',width+.16,width/2+.16,.05,.11)
-    frame('gold',width+.035,width/2+.035,.035,.14)
-    frame(typeof id==='string'?id:'art'+id,width,width/2,.012,.17)
-    frame('gold',width*.18,.088,.03,.065,-width/4-.31)
-    frame('light',width*.68,.03,.08,.15,width/4+.29)
-  }
-  const pi=Math.PI
-  for(const b of furniture){
-    const {x,z}=b.getCenter(new T.Vector3())
-    const {x:w,y:h,z:d}=b.getSize(new T.Vector3())
-    if(group.name==='srd_Lobby_02'&&Math.abs(x)<10&&z>-4&&z<26)continue
-    if(group.name==='srd_Lobby_01'&&x<1&&z>-31)continue
-    const y=b.min.y
-    const base=Math.min(.86,h*.71)
-    add('oak',x,y+base/2,z,w*.92,base,d*.92)
-    add('gold',x,y+base,z,w*.96,.038,d*.96)
-    add('ink',x,y+base+.07,z,w*.86,.1,d*.86)
-    if(h>1.25){
-      const cap=Math.min(h-base-.11,1.3)
-      add('oak',x,y+base+.11+cap/2,z,w*.7,cap,d*.7)
-      add('gold',x,y+base+.11+cap,z,w*.74,.04,d*.74)
-    }
-  }
-  if(group.name==='srd_Lobby_02'){
-    for(const [i,z] of [2,19.8].entries()){
-      const x=-.10
-      add('ink',x,3.02,z,3.52,4.68,6.94)
-      for(const [y,w,h,d,id] of [[.79,4,.23,7.4,'oak'],[.93,3.97,.04,7.37,'gold'],[1.09,3.94,.24,7.34,'oak'],[1.24,3.98,.045,7.38,'gold'],[5.1,3.98,.05,7.38,'gold'],[5.23,4,.17,7.4,'oak'],[5.36,4.02,.055,7.42,'gold']])
-        add(id,x,y,z,w,h,d)
-      for(const s of [-1,1]){
-        for(const t of [-1,1]){
-          add('gold',x+s*1.735,3.19,z+t*3.44,.082,3.87,.082)
-          add('gold',x+s*1.68,3.19,z+t*3.48,.023,3.87,.023)
-        }
-        display(2*i+(s>0?1:0),x,2.97,z+s*3.47,2.94,s>0?0:pi)
-        display(4+2*i+(s>0?1:0),x+s*1.76,3.04,z,5.67,s*pi/2)
-        for(const t of [-1,1])add('gold',x+s*1.775,3.18,z+t*3.26,.027,3.82,.045)
-        for(const t of [-1,1]){
-          const px=s*5.7-.05,pz=z+2.52*t
-          add('oak',px,1.04,pz,.72,.74,1.6)
-          add('gold',px,1.43,pz,.75,.06,1.64)
-          add('ink',px,2.26,pz,.59,1.61,1.47)
-          add('gold',px,3.09,pz,.7,.07,1.6)
-          add('light',px,3.15,pz,.59,.042,1.52)
-        }
-        display(i+8,s*9.61,3.18,z,6.3,-s*pi/2)
-        add('oak',s*9.32,1.16,z,.8,.97,8.68)
-        add('gold',s*9.32,1.66,z,.81,.04,8.69)
-      }
-    }
-    for(const s of [-1,1])display(s>0?7:2,s*4.6,3.1,44.38,3.4,pi)
-  }
-  if(group.name==='srd_Lobby_01'){
-    add('oak',0,1.3,-14.81,5.72,1.28,2.14)
-    add('gold',0,1.98,-14.81,5.83,.09,2.23)
-    add('ink',0,1.48,-15.905,5.26,.65,.04)
-    display(0,0,3.14,-11.36,5,pi)
-    for(const s of [-1,1]){
-      display(s>0?2:3,s*10.48,3.21,-25,5.46,-s*pi/2)
-      add('oak',s*10.25,1.29,-26.42,.62,1.21,4.8)
-      add('gold',s*10.25,1.91,-26.42,.68,.05,4.85)
-    }
-  }
-  if(group.name==='srd_ShowRoom'){
-    for(let i=0;i<4;i++){
-      display(i+2,-37.22,3.18,1+i*10,5.6,pi/2)
-      display(i+6,-18.0,3.18,6+i*10,5.6,-pi/2)
-    }
-  }
-  await Promise.all([...sets].map(async([id,geometries])=>{
-    const material=/^art\d+$/.test(id)?await artMaterial(Number(id.slice(3))):matFor(id)
-    const mesh=new T.Mesh(mergeGeometries(geometries),material)
-    for(const g of geometries)g.dispose()
-    mesh.receiveShadow=true
-    mesh.castShadow=id==='oak'||id==='ink'
-    group.add(mesh)
-  }))
-}
-
-// Place the optional projector layer on the existing SRD cases. No second
-// set of furniture, ground planes or colliders is created by this pass.
-async function illuminateMuseum(group,scene,slides,warn){
-  const uniforms=scene.userData.roomUniforms
-  const fixtures=new T.Group(),screens=new T.Group()
-  fixtures.name='MuseumLighting'
-  screens.name='MuseumProjectors'
-  scene.add(fixtures,screens)
-  const trim=environmentMaterial(mat(0xcb9853,.54,.34),uniforms)
-  const enamel=environmentMaterial(mat(0x17243c,.2,.48),uniforms)
-  const lamp=environmentMaterial(scene.userData.lampMaterial,uniforms)
-  const shadows=[]
-  const batches=new Map()
-  function box(parent,material,x,y,z,w,h,d,yaw=0){
-    const g=new T.BoxGeometry(w,h,d)
-    g.rotateY(yaw)
-    g.translate(x,y,z)
-    if(!batches.has(parent))batches.set(parent,new Map())
-    const parts=batches.get(parent)
-    if(!parts.has(material))parts.set(material,[])
-    parts.get(material).push(g)
-  }
-  const cases=[]
-  for(const prop of group.children){
-    const id=prop.userData.layoutAsset
-    if(/chair_04b/.test(id)){
-      const bounds=new T.Box3().setFromObject(prop)
-      const size=bounds.getSize(new T.Vector3()),center=bounds.getCenter(new T.Vector3())
-      const g=new T.PlaneGeometry(size.x+.69,size.z+.64)
-      g.rotateX(-Math.PI/2)
-      g.translate(center.x,bounds.min.y+.016,center.z)
-      shadows.push(g)
-    }
-    if(/cabinet_03b$/.test(id)&&Math.abs(prop.position.x)<4){
-      cases.push(new T.Box3().setFromObject(prop))
-    }
-    if(/decopainting/.test(id)&&Math.abs(prop.position.x)<11&&prop.position.y<5){
-      const {x,y,z}=prop.position,angle=prop.rotation.y
-      const size=new T.Box3().setFromObject(prop).getSize(new T.Vector3())
-      const w=Math.max(size.x,size.z)*.62
-      const height=y+size.y*.5+.15
-      box(fixtures,enamel,x+.105*Math.sin(angle),height,z+.105*Math.cos(angle),w+.09,.075,.19,angle)
-      box(fixtures,lamp,x+.202*Math.sin(angle),height-.026,z+.202*Math.cos(angle),w,.031,.046,angle)
-    }
-  }
-  if(shadows.length){
-    const shadow=new T.Mesh(mergeGeometries(shadows),new T.ShaderMaterial({
-      transparent:true,depthWrite:false,
-      vertexShader:'varying vec2 p;void main(){p=uv*2.-1.;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-      fragmentShader:'varying vec2 p;void main(){vec2 d=max(abs(p)-vec2(.05,.53),0.);gl_FragColor=vec4(.005,.003,.016,.58*exp(-dot(d,d)*7.));}'
-    }))
-    fixtures.add(shadow)
-    for(const g of shadows)g.dispose()
-  }
-  const clusters=[]
-  for(const bounds of cases.sort((a,b)=>a.min.z-b.min.z)){
-    const last=clusters.at(-1)
-    if(last&&bounds.min.z<last.max.z+.08)last.union(bounds)
-    else clusters.push(bounds)
-  }
-  const textures=new T.TextureLoader()
-  async function panel(url,x,y,z,yaw,width,span){
-    if(!url)return
-    try{
-      const map=await textures.loadAsync(url)
-      map.colorSpace=T.SRGBColorSpace
-      map.anisotropy=4
-      const height=width*map.image.height/map.image.width
-      const frame=(m,w,h,d,offset,dy=0)=>box(screens,m,
-        x+Math.sin(yaw)*offset,y+dy,z+Math.cos(yaw)*offset,w,h,d,yaw)
-      frame(enamel,span,3.22,.08,-.044,.16)
-      for(const s of [-1,1]){
-        const dx=s*(span*.5-.04)
-        box(screens,trim,x+dx*Math.cos(yaw),y+.16,z-dx*Math.sin(yaw),.037,3.24,.04,yaw)
-      }
-      frame(enamel,width+.34,height+.34,.092,.035)
-      frame(trim,width+.236,height+.236,.036,.089)
-      frame(enamel,width+.164,height+.164,.027,.119)
-      frame(trim,width+.04,height+.04,.018,.141)
-      frame(trim,width*.19,.077,.02,.14,-height*.5-.264)
-      const image=new T.Mesh(new T.PlaneGeometry(width,height),
-        environmentMaterial(new T.MeshBasicMaterial({map}),uniforms))
-      image.rotation.y=yaw
-      image.position.set(x+.154*Math.sin(yaw),y,z+.154*Math.cos(yaw))
-      screens.add(image)
-    }catch(e){warn('展柜投影读取失败 '+url.split('/').at(-1))}
-  }
-  const pending=[]
-  for(const [i,bounds] of clusters.entries()){
-    const {x,z}=bounds.getCenter(new T.Vector3())
-    const {x:w,z:d}=bounds.getSize(new T.Vector3())
-    const low=bounds.min.y,high=bounds.max.y
-    if(w<3||d<6)continue
-    for(const sign of [-1,1]){
-      const end=z+sign*d*.5,side=x+sign*w*.5
-      box(fixtures,lamp,x,high-.57,end,2.47,.043,.07)
-      box(fixtures,lamp,side,high-.57,z,.07,.043,4.62)
-      for(const y of [low+.24,low+1.27,high-.12]){
-        box(fixtures,trim,x,y,end,w+.018,.034,.028)
-        box(fixtures,trim,side,y,z,.028,.034,d+.018)
-      }
-      const index=i*2+Number(sign>0)
-      pending.push(panel(slides['art'+index],x,low+2.74,end,sign>0?0:Math.PI,3.1,w))
-      pending.push(panel(slides['art'+(4+index)],side,low+2.74,z,sign*Math.PI/2,5.58,d))
-    }
-  }
-  await Promise.all(pending)
-  for(const [parent,parts] of batches)for(const [material,geometry] of parts){
-    parent.add(new T.Mesh(mergeGeometries(geometry),material))
-    for(const g of geometry)g.dispose()
-  }
-  if(screens.children.length){
-    const toggle=document.getElementById('projector')
-    document.getElementById('projectorRow').style.display='flex'
-    toggle.onchange=()=>{screens.visible=toggle.checked}
-    toggle.onchange()
-  }
-}
 
 // Keep the authoritative transforms for collision and lighting. Upload only
 // the visible subset of each repeated mesh; no regrouping as the player moves.
@@ -964,6 +673,8 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
     if(inst.rotZ)clone.rotation.z=T.MathUtils.degToRad(inst.rotZ)*(mirrored?-1:1)
     if(inst.scale)clone.scale.fromArray(inst.scale)
     clone.userData.layoutAsset=inst.a
+    const tracks=layout.projections?.[inst.a]
+    if(tracks)bindProjectionVolumes(scene,clone,tracks)
     clone.updateMatrixWorld(true)
     group.add(clone)
     if(/collider/i.test(inst.a))colliderClones.push(clone)
@@ -1034,7 +745,6 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
       try{collision.trees.add(bakeCollision(o))}catch(e){}
     })
   }
-  if(museum)await illuminateMuseum(group,scene,config.exhibitArt||{},warn)
   let lift
   if(layout.scene==='m305'&&layout.lift&&collision){
     const car=await loadPart(layout.lift)
@@ -1046,10 +756,11 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
 
 // Streaming world loader mirroring world.js semantics, consuming service scene manifests.
 export async function loadSrdWorld(config,scene,warn,report,collision,renderer){
-  const {loadPart}=createSrdSceneLoader(config,warn,scene)
+  for(const [name,error] of Object.entries(config.layout?.stats?.projectionErrors||{}))
+    warn('投影读取失败 '+name+' '+error)
   // shared atmosphere uniforms + base environment (same as gallery export path)
   scene.userData.roomUniforms={
-    nightWeight:{value:1},
+    nightWeight:{value:1},indoorFill:{value:0},
     distanceMist:{value:new T.Vector4(0,1,0,0)},verticalMist:{value:new T.Vector4(0,1,0,0)},
     mistHeight:{value:new T.Vector2(0,1)},surfaceScale:{value:new T.Vector2(1,1)},
     upperMist:{value:new T.Color()},lowerMist:{value:new T.Color()}
@@ -1063,7 +774,7 @@ export async function loadSrdWorld(config,scene,warn,report,collision,renderer){
     room.dispose()
   }
   scene.fog=new T.FogExp2(0x7086a1,.012)
-  if(!scene.userData.lampMaterial)scene.userData.lampMaterial=new T.MeshBasicMaterial({color:0xffffff})
+  const {loadPart}=createSrdSceneLoader(config,warn,scene)
   const spawn=new T.Vector3().fromArray(config.spawn)
   // group parts by room into chunks
   const chunkMap=new Map()
@@ -1084,23 +795,15 @@ export async function loadSrdWorld(config,scene,warn,report,collision,renderer){
     const group=new T.Group()
     group.name='srd_'+c.key
     scene.add(group)
-    let airwall=null
     const colliderMeshes=[]
     for(const part of c.parts){
       const data=await loadPart(part)
       group.add(data.root)
       if(part.collider){
         for(const mesh of data.meshes){
-          if(!airwall&&/airwall/i.test(part.name))airwall=mesh
           colliderMeshes.push({mesh,part})
         }
       }
-    }
-    if(airwall){
-      const fm=furnitureMaterials()
-      scene.userData.lampMaterial=fm.get('light')
-      const matFor=id=>fm.get(id)||fm.get('oak')
-      await dressRoom(group,matFor,propBounds(airwall.geometry))
     }
     // bake collision: collider meshes are invisible in the render path; bakeCollision
     // only traverses visible meshes, so flip visibility for the bake then restore.
@@ -1173,8 +876,6 @@ export async function loadSrdWorld(config,scene,warn,report,collision,renderer){
       })
     }
   }
-  const museum=museumScene(config)
-  if(museum&&!scene.getObjectByName('MarbleReflection'))installReflection(scene)
   // authoritative layout instances replace prefix-enumerated parts when present
   let layoutInfo=null
   if(config.layout?.instances){
@@ -1182,5 +883,5 @@ export async function loadSrdWorld(config,scene,warn,report,collision,renderer){
     if(config.requiresLayout)report(config.name,layoutInfo.count,config.layout.stats.placements,0)
     else report(config.name+' · 布局实例 '+layoutInfo.count,1,1,0)
   }
-  return {chunks,loaded,update,spawn,layoutInfo,museum}
+  return {chunks,loaded,update,spawn,layoutInfo}
 }

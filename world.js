@@ -228,6 +228,26 @@ export async function loadWorld(scene,warn,report,renderer){
         entryPitch=-.035
       }
     }
+    // Optional inspection entrance derived from the actual projection plane.
+    if(params.get('entry')==='projection'){
+      const panel=srd.layoutInfo?.group.getObjectsByProperty('isMesh',true)
+        .find(o=>[o.material].flat().some(m=>m.userData.projection))
+      if(panel){
+        const box=new T.Box3().setFromObject(panel)
+        const size=box.getSize(new T.Vector3())
+        const facing=panel.getWorldDirection(new T.Vector3()).setY(0).normalize()
+        const width=Math.hypot(size.x,size.z)
+        const pos=box.getCenter(new T.Vector3()).addScaledVector(facing,-width*.65)
+        // Leave the centre of the slide clear of the third-person avatar.
+        pos.addScaledVector(new T.Vector3(facing.z,0,-facing.x),width*.18)
+        try{
+          collision.place(pos)
+          srd.spawn.copy(pos)
+          config.yaw=T.MathUtils.radToDeg(Math.atan2(facing.x,facing.z))
+          entryPitch=-.19
+        }catch{warn('投影前方无可行走地面，保留场景起点')}
+      }
+    }
     window.__collision=collision
     // spawn auto-correction: layout-driven scenes may have the authored spawn over void
     // or non-walkable collision. Spiral-scan outward for the nearest x/z where solid
@@ -263,14 +283,12 @@ export async function loadWorld(scene,warn,report,renderer){
       collision,
       update:srd.update,
       prepareView:srd.layoutInfo?.prepareView,
-      // museum-only dressing (atmosphere/SSR/reflector) gates on actual museum content
-      museum:srd.museum,
-      stage:config.requiresLayout,
+      // Profiles are independent of whether this manifest requires a layout.
+      stage:!!config.lighting?.profiles?.length,
       large:config.large,
       arena:config.sceneId==='m305',
       lift:srd.layoutInfo?.lift,
       entryPitch,
-      icon:config.icon,
       profiles:config.lighting?.profiles,
     }
   }
