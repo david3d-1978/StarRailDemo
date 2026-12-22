@@ -1,4 +1,5 @@
 # Local exports, sample output and machine-specific configuration
+probes/
 data/*
 !data/layout/
 samples/
