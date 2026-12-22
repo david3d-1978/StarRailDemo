@@ -205,6 +205,8 @@ export function arenaLighting(renderer,scene,sun,profile){
     character.fromArray(v.MainLightColor).multiplyScalar(f.MainLightIntensity)
     sun.position.copy(direction(v.SceneLightDir)).multiplyScalar(27).add(sun.target.position)
     sun.color.fromArray(v.SceneLightColor)
+    // warm golden-hour push matching the official Belobog daylight look
+    sun.color.multiply(new T.Color(1.10,.97,.82))
     sun.intensity=Math.PI*f.SceneLightIntensity
     sun.castShadow=b.EnableMainLightShadow!==false
     sun.shadow.intensity=f.ShadowStrength??1
@@ -255,7 +257,7 @@ export function stageLighting(renderer,scene,sun,profiles=[],large=false){
   if(!profiles.length)return null
   const u=scene.userData.roomUniforms
   const hemi=scene.children.find(o=>o.isHemisphereLight)
-  const look={cool:.4,exposure:0,occlusion:large?0:1.65}
+  const look={cool:.55,exposure:-.08,occlusion:large?0:1.65,sat:1.65,contrast:1.30,warm:1.0}
   let profile
   const selector=document.getElementById('timeOfDay')
   function apply(next){
@@ -269,6 +271,8 @@ export function stageLighting(renderer,scene,sun,profiles=[],large=false){
     scene.fog.density=0
     sun.position.copy(direction(v.SceneLightDir)).multiplyScalar(large?45:25).add(sun.target.position)
     sun.color.fromArray(v.SceneLightColor)
+    // warm golden-hour push matching the official Belobog daylight look
+    sun.color.multiply(new T.Color(1.10,.97,.82))
     sun.intensity=Math.PI*f.SceneLightIntensity
     sun.castShadow=b.EnableMainLightShadow!==false&&sun.color.getHex()!==0
     sun.shadow.intensity=f.ShadowStrength??1
@@ -278,7 +282,7 @@ export function stageLighting(renderer,scene,sun,profiles=[],large=false){
       sun.shadow.camera.updateProjectionMatrix()
     }
     u.surfaceScale.value.set(f.DiffuseScale??1,f.SpecScale??1)
-    u.nightWeight.value=large?f.EmissionWeight??1:.48+.52*(f.EmissionWeight??1)
+    u.nightWeight.value=Math.max(.5,large?f.EmissionWeight??1:.48+.52*(f.EmissionWeight??1))
     u.distanceMist.value.set(f.FogNear,f.FogFar-f.FogNear,b.ENABLE_FOG===false?0:f.FogDensity,1)
     const near=f.HeightFogFogNear??0
     u.verticalMist.value.set(near,Math.max(1,(f.HeightFogFogFar??100)-near),large?f.HeightFogDensity??0:0,0)
@@ -292,6 +296,11 @@ export function stageLighting(renderer,scene,sun,profiles=[],large=false){
     scene.userData.characterLight.fromArray(v.MainLightColor).multiplyScalar(f.MainLightIntensity)
     scene.userData.characterKey=direction(v.MainLightDir)
     look.exposure=f.Exposure??0
+    // night profiles are already saturated by their own ambient; temper the grade
+    const night=(f.EmissionWeight??0)>.5
+    look.sat=night?1.15:1.65
+    look.contrast=night?1.18:1.30
+    look.warm=night?.3:1.0
     document.getElementById('areaLight').title=profile.file
   }
   if(profiles.length>1){

@@ -114,7 +114,7 @@ varying vec2 coord;
 uniform sampler2D source, reflections, bloom0,bloom1,bloom2,bloom3,bloom4;
 uniform vec2 pixel;
 uniform vec3 levels,shadowTint,highTint;
-uniform float ev,cool,grade,strength,reflection,bias;
+uniform float ev,cool,grade,strength,reflection,bias,sat,contrast,warm;
 uniform sampler2D surfaceDepth;
 uniform mat4 projection;
 uniform float occlusion;
@@ -174,10 +174,14 @@ void main(){
   float shadow=1.-smoothstep(.018,.36,lum);
   float light=smoothstep(.24,1.1,lum);
   l*=1.+4.*(levels.y-.5)*(1.-min(1.,lum))*smoothstep(.018,.22,lum);
-  l=mix(vec3(dot(l,vec3(.2126,.7152,.0722))),l,1.06-.04*light);
+  l=mix(vec3(dot(l,vec3(.2126,.7152,.0722))),l,(1.06-.04*light)*sat);
   l*=mix(vec3(1.),shadowTint,shadow)*mix(vec3(1.),highTint,light);
   l*=mix(vec3(1.),vec3(.73,.90,1.09),shadow*cool);
   l*=mix(vec3(1.),vec3(1.045,1.,.94),light);
+  // grading: S-curve contrast around mid grey + warm highlight push
+  l=max(vec3(0.),(l-.18)*contrast+.18);
+  l*=mix(vec3(1.),vec3(1.+ .12*warm,1.+.03*warm,1.-.10*warm),light);
+  l*=mix(vec3(1.),vec3(1.-.05*warm,1.,1.+.08*warm),shadow);
   l*=mix(.78,1.,smoothstep(.004,.13,lum));
   l+=vec3(.001,.002,.009)*cool*shadow;
   vec2 v=coord-.5;
@@ -207,7 +211,7 @@ export function museumPost(renderer,reflector){
   const finish=material(composite,{pixel,surfaceDepth:source.depthTexture,projection:null,occlusion:0,source:source.texture,reflections:reflection.texture,
     ...Object.fromEntries(pyramid.map((rt,i)=>['bloom'+i,rt.texture])),
     levels:new T.Vector3(),shadowTint:new T.Vector3(),highTint:new T.Vector3(),
-    ev:1,cool:0,grade:1,strength:0,reflection:0,bias:0})
+    ev:1,cool:0,grade:1,strength:0,reflection:0,bias:0,sat:1,contrast:1,warm:0})
   const quad=new T.Mesh(new T.PlaneGeometry(2,2),finish)
   quad.frustumCulled=false
   function draw(material,rt){
@@ -258,6 +262,9 @@ export function museumPost(renderer,reflector){
     u.reflection.value=amount
     u.cool.value=preset.cool
     u.grade.value=grade
+    u.sat.value=preset.sat??1
+    u.contrast.value=preset.contrast??1
+    u.warm.value=preset.warm??0
     u.strength.value=strength
     draw(finish,null)
   }
