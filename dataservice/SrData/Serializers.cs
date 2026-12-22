@@ -198,6 +198,7 @@ public static class Serializers
         var tracks = new List<Dictionary<string, object>>();
         foreach (var t in anim.TrackList)
         {
+            if (t.Path == null) continue; // some rigs carry pathless float tracks
             void Add(string kind, List<float> times, List<float> values)
             {
                 if (times.Count == 0) return;
@@ -221,13 +222,13 @@ public static class Serializers
             // Root_M — the root keeps its own (root motion + vertical bobbing).
             var skipPos = t.Path.Contains("/Main/Root_M/");
             var times = new List<float>(); var vals = new List<float>();
-            if (!skipPos) foreach (var k in t.Translations) { times.Add(k.time); vals.Add(k.value.X); vals.Add(k.value.Y); vals.Add(k.value.Z); }
+            if (!skipPos) foreach (var k in t.Translations ?? new()) { times.Add(k.time); vals.Add(k.value.X); vals.Add(k.value.Y); vals.Add(k.value.Z); }
             Add("pos", times, vals);
             times = new List<float>(); vals = new List<float>();
-            foreach (var k in t.Rotations) { times.Add(k.time); vals.Add(k.value.X); vals.Add(k.value.Y); vals.Add(k.value.Z); vals.Add(k.value.W); }
+            foreach (var k in t.Rotations ?? new()) { times.Add(k.time); vals.Add(k.value.X); vals.Add(k.value.Y); vals.Add(k.value.Z); vals.Add(k.value.W); }
             Add("rot", times, vals);
             times = new List<float>(); vals = new List<float>();
-            foreach (var k in t.Scalings) { times.Add(k.time); vals.Add(k.value.X); vals.Add(k.value.Y); vals.Add(k.value.Z); }
+            foreach (var k in t.Scalings ?? new()) { times.Add(k.time); vals.Add(k.value.X); vals.Add(k.value.Y); vals.Add(k.value.Z); }
             Add("scale", times, vals);
         }
         w.Header["name"] = anim.Name;

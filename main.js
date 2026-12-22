@@ -98,6 +98,18 @@ async function init(){
  $('styleControls').hidden=!shader
  const names=[...palette.keys()].map(m=>(m.name||'未命名')+(m.map?' ✓':''))
  $('names').textContent=[...new Set(names)].join(' / ')
+ // character switcher: navigate with ?char= preserving scene and other params
+ const CHARACTERS=[['mar_7th_00','三月七'],['pearl_00','真珠']]
+ const charSel=document.createElement('select')
+ charSel.style.cssText='background:#0c1c31;color:#d8e6ff;border:1px solid #3a5a80;border-radius:6px;margin-right:6px'
+ for(const [id,name] of CHARACTERS)charSel.add(new Option(name,id))
+ charSel.value=new URLSearchParams(location.search).get('char')||'mar_7th_00'
+ charSel.onchange=()=>{
+   const q=new URLSearchParams(location.search)
+   q.set('char',charSel.value)
+   location.search=q
+ }
+ $('info').before(charSel)
  $('info').textContent=title
  const {clips,warm}=await movementClips(choose)
  let run=Boolean(clips.run)

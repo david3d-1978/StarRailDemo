@@ -132,13 +132,14 @@ export const server=createServer(async(req,res)=>{
       type('.json')
       const config=await configuration()
       if(config?.source==='service'){
-        const upstream=await fetch('http://127.0.0.1:5290/srd/character/'+(config.characterId||'mar_7th_00'),{signal:AbortSignal.timeout(180000)}).catch(()=>null)
+        const charId=new URL(req.url,'http://x').searchParams.get('char')||config.characterId||'mar_7th_00'
+        const upstream=await fetch('http://127.0.0.1:5290/srd/character/'+charId,{signal:AbortSignal.timeout(180000)}).catch(()=>null)
         if(!upstream)return res.writeHead(502).end('数据服务未启动 (127.0.0.1:5290)')
         const manifest=await upstream.json()
         // animation clips reuse the exported YAML pipeline (static art assets):
         // animRoot points into data/ so /anim/<root>/<clip>.anim resolves
         if(manifest&&!manifest.animRoot)manifest.animRoot=config.animRoot||'avatar_00/animation'
-        if(manifest&&config.displayName)manifest.displayName=config.displayName
+        if(manifest&&config.displayName&&!new URL(req.url,'http://x').searchParams.get('char'))manifest.displayName=config.displayName
         return res.end(JSON.stringify(manifest))
       }
       catalog=config?await indexDirectory(config):null
