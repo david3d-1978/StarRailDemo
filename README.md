@@ -12,7 +12,7 @@ npm start
 
 ## SrData 服务模式
 
-先按 [数据服务文档](dataservice/API.md) 启动 5290 服务，再以 `npm start` 启动网页服务。两个本机配置分别选择 `"source": "service"`。在 `scene.local.json` 中用 `sceneId` 选择默认场景，URL 参数优先。
+先复制 `dataservice/SrData/appsettings.example.json` 为 `appsettings.json`，把 `X:/...` 换成本机数据目录，再按 [数据服务文档](dataservice/API.md) 启动 5290 服务，最后以 `npm start` 启动网页服务。两个本机配置分别选择 `"source": "service"`。在 `scene.local.json` 中用 `sceneId` 选择默认场景，URL 参数优先。
 
 ### 贝洛伯格通行
 

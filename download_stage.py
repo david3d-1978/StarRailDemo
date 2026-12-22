@@ -57,7 +57,7 @@ jobs = [
     ('hotel_lobby','Chap01_INT_Hotel_01_Lobby_StageData'),
     ('hotel_room','Chap01_INT_Hotel_01_Room_StageData'),
 ]
-root = r'.\data\layout'
+root = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'layout')
 for sid, stage in jobs:
     dl(stage, os.path.join(root, sid))
 print('ALL DONE')

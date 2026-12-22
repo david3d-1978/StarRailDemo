@@ -1,4 +1,8 @@
 {
+  "name": "starrail-demo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "非官方 3D 场景与角色渲染原型 Demo（Three.js + C# 数据服务）",
   "type": "module",
   "dependencies": {
     "playwright": "^1.66.1",

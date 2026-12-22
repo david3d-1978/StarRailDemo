@@ -1,6 +1,7 @@
 # SrData 数据服务接口文档
 
 服务基址：`http://127.0.0.1:5290`（启动：`dataservice/SrData/bin/Release/net10.0/SrData.exe`）
+配置：复制 `SrData/appsettings.example.json` 为 `SrData/appsettings.json`，按本机目录填写 `IndexPath`、`BlocksDir`、`BlocksDirFallback`、`DummyDlls` 等路径；`appsettings.json` 含本机路径，不进仓库。
 数据格式：二进制 blob 均为 SRD1 容器（magic+u32头长+JSON头+16对齐二进制区），清单为 JSON
 缓存：清单/blob 落盘 `data/srd-cache/`——改服务端转换逻辑后需删对应 manifest_*.json 重建
 

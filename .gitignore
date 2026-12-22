@@ -6,6 +6,10 @@ samples/
 export_*/
 *.local.json
 *.local
+# Machine-specific data service paths and internal working notes
+dataservice/SrData/appsettings.json
+dataservice/STATUS.md
+.workbuddy/
 .env
 .env.*
 .npmrc
