@@ -20,7 +20,7 @@ function warn(msg){
  $('warning').textContent=[...warnings].join('\n')
 }
 async function init(){
- const start=performance.now(),r=new T.WebGLRenderer({antialias:true}),scene=new T.Scene(),cam=new T.PerspectiveCamera(39,1,.025,140)
+ const start=performance.now(),r=new T.WebGLRenderer({antialias:true}),scene=new T.Scene(),cam=new T.PerspectiveCamera(39,1,.15,140)
  document.body.append(r.domElement)
  r.shadowMap.enabled=true
  window.onresize=()=>{
@@ -45,6 +45,7 @@ async function init(){
  m.position.set(x,y,z);m.receiveShadow=true;scene.add(m);return m
  }
  window.__scene=scene
+ window.__cam=cam
  const world=await loadWorld(scene,warn,(name,loaded,total,pending)=>{
    $('zone').textContent=name
    $('stream').textContent='分块 '+loaded+' / '+total+(pending?' · 加载中 '+pending:'')

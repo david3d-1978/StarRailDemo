@@ -53,6 +53,13 @@ function sceneMaterial(name,data,def,map,normal,special,room){
     m.emissiveMap=map
     m.emissive.setRGB(.57,.48,.42)
   }
+  // thin decal planes (posters, signs, window panes) sit flush on walls and
+  // z-fight at distance; bias their depth toward the camera
+  if(/poster|largesign|billboard|sign|window|glass/i.test(name)){
+    m.polygonOffset=true
+    m.polygonOffsetFactor=-1
+    m.polygonOffsetUnits=-1
+  }
   const emission=new T.Color().fromArray(co._EmissionColorNight||co._EmissionColor||co._Emission||[1,.78,.48])
   const cut=fl._AlphaTest_On||/ironnet|wirerack|poster/i.test(name)
   if(/glass/i.test(name)){
