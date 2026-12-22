@@ -119,8 +119,18 @@ export async function loadSrdCharacter(config,warn){
     const names=mesh.userData.materialNames
     const mats=[mesh.material].flat()
     for(let i=0;i<mats.length;i++){
-      const name=names[i]
-      if(!name){mats[i].visible=false;continue}
+      let name=names[i]
+      if(!name){
+        // some FBX exports (e.g. seele) carry no material slot names — fall back to
+        // the descriptor's mesh mapping in slot order, then to family matching
+        if(Array.isArray(spec)&&spec[i])name=spec[i]
+        else if(typeof spec==='string')name=spec
+        else{
+          const family=Object.keys(matDefs).filter(k=>k.toLowerCase().includes(mesh.name.toLowerCase())&&!k.toLowerCase().includes('eff_'))
+          name=family[i]||family[0]
+        }
+        if(!name){mats[i].visible=false;continue}
+      }
       // The service exposes single- and double-sided variants separately.
       // Use the configured toon variant for both when they share the same map.
       const variant=Array.isArray(spec)&&spec.find(n=>n===name.replace(/_S$/,'_D')&&
@@ -128,6 +138,7 @@ export async function loadSrdCharacter(config,warn){
       const def=matDefs[variant||name]
       if(!def)continue
       const m=mats[i]
+      m.visible=true // slots born nameless start hidden; a successful bind revives them
       m.name=name
       m.side=T.DoubleSide
       try{

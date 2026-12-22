@@ -23,10 +23,10 @@
   },
   "meshes": {
     "Body": [
-      "Seele_00_Mat_Body1_D",
-      "Seele_00_Mat_Body1_S",
       "Seele_00_Mat_Body2_D",
-      "Seele_00_Mat_Body2_S"
+      "Seele_00_Mat_Body2_S",
+      "Seele_00_Mat_Body1_D",
+      "Seele_00_Mat_Body1_S"
     ],
     "Face": "Seele_00_Mat_Face",
     "Face_Mask": false,
