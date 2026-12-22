@@ -46,32 +46,36 @@ function sceneMaterial(name,data,def,map,normal,special,room){
   m.color.multiplyScalar(Math.min(data.albedo,1.45))
   const glow=fl._EmissionIntensityNight??fl._EmissionIntensity??0
   const light=/lamp|spotlight|droplight/i.test(name)
-  const gain=light?Math.min(4.5,glow*.65):Math.min(1.45,glow*.12)
+  // emission-only materials (black base, _Emission colour + emissionmask): the crystal props
+  const emissive=Boolean(co._Emission)&&(!co._Color||co._Color[0]+co._Color[1]+co._Color[2]<.05)
+  const gain=light?Math.min(4.5,glow*.65):emissive?Math.min(4.5,glow):Math.min(1.45,glow*.12)
   if(/poster|largesign|billboard_01a/i.test(name)){
     m.emissiveMap=map
     m.emissive.setRGB(.57,.48,.42)
   }
-  const emission=new T.Color().fromArray(co._EmissionColorNight||co._EmissionColor||[1,.78,.48])
+  const emission=new T.Color().fromArray(co._EmissionColorNight||co._EmissionColor||co._Emission||[1,.78,.48])
   const cut=fl._AlphaTest_On||/ironnet|wirerack|poster/i.test(name)
   if(/glass/i.test(name)){
     m.transparent=true;m.opacity=.23;m.depthWrite=false
   }
   const rack=/bds_wirerack_11/i.test(name)
-  m.customProgramCacheKey=()=>'arena-pbr-'+Boolean(special)+'-'+rack
+  m.customProgramCacheKey=()=>'arena-pbr-'+Boolean(special)+'-'+rack+'-'+emissive
   m.onBeforeCompile=shader=>{
     Object.assign(shader.uniforms,{
       arenaMask:{value:special},arenaGain:{value:new T.Vector2(data.metal,data.smoothness)},
       arenaThreshold:{value:cut?fl._AlphaClipThr??.4:0},nightWeight:room.nightWeight,
       radiance:{value:emission.clone().multiplyScalar(gain)},
       lampCore:{value:light ? .46 : 0},
+      emissiveCore:{value:emissive ? 1 : 0},
     })
     if(special)shader.defines.ARENA_MASK=1
+    if(emissive)shader.defines.EMISSIVE_ALBEDO=1
     if(rack)shader.defines.RACK_BANDS=1
     shader.fragmentShader=`
       uniform vec2 arenaGain;
       uniform vec3 radiance;
       uniform sampler2D arenaMask;
-      uniform float arenaThreshold,nightWeight,lampCore;
+      uniform float arenaThreshold,nightWeight,lampCore,emissiveCore;
     `+shader.fragmentShader
       .replace('#include <roughnessmap_fragment>',`
         float roughnessFactor=roughness;
@@ -93,7 +97,14 @@ function sceneMaterial(name,data,def,map,normal,special,room){
         #ifdef ARENA_MASK
           vec4 mask=texture2D(arenaMask,vMapUv);
           if(mask.a<arenaThreshold)discard;
-          totalEmissiveRadiance+=radiance*mask.r*nightWeight*(diffuseColor.rgb+lampCore);
+          totalEmissiveRadiance+=radiance*mask.r*nightWeight*(diffuseColor.rgb+lampCore+emissiveCore);
+        #endif
+        #ifdef EMISSIVE_ALBEDO
+          // emission-only props (black _Color, _Emission + albedo atlas): the
+          // albedo texture carries the crystal colour, _Emission tints the glow.
+          // Always on — the day profile drives EmissionWeight to 0, but these
+          // crystals stay lit in daylight in the game.
+          totalEmissiveRadiance+=radiance*texture2D(map,vMapUv).rgb;
         #endif
       `)
   }
@@ -241,7 +252,7 @@ export function createSrdSceneLoader(config,warn,scene){
       }else if(map&&/fakeskybox/i.test(name)){
         m=new T.MeshBasicMaterial({map,side:T.DoubleSide,depthWrite:false})
       }else if(map){
-        const special=await tex(def.specialmap,false)
+        const special=await tex(def.specialmap||def.emissionmask,false)
         m=sceneMaterial(name,data,def,map,normal,special,uniforms)
         if(config.requiresLayout&&/window/i.test(name)&&fl._RefractionMode){
           m.transparent=true
