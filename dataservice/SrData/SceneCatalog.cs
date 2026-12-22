@@ -74,10 +74,18 @@ public sealed class SceneCatalog(string layoutRoot)
             .Select(kv => new { id = kv.Key, kv.Value.name }).ToArray()
     };
 
-    public static string Revision(Definition def, string[] blocks)
+    // Stage blocks can use local coordinates even on one continuous map.
+    public string StageFile(string id)
+    {
+        var dir = StageDirectory(id);
+        return Directory.Exists(dir) ? Directory.GetFiles(dir,"*_StageData.json").Order().FirstOrDefault() : null;
+    }
+
+    public static string Revision(Definition def, string[] blocks, string stageFile)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(JsonSerializer.SerializeToUtf8Bytes(def));
+        if (stageFile != null) hash.AppendData(File.ReadAllBytes(stageFile));
         foreach (var file in blocks)
         {
             hash.AppendData(System.Text.Encoding.UTF8.GetBytes(Path.GetFileName(file)));

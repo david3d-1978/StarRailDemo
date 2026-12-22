@@ -58,7 +58,7 @@
 
 ## m305 布局与夜间渲染
 
-- 布局缓存使用 `manifest_layout_m305_v10_<签名>.json`，保留旧文件。材质贴图引用增加了 `name`、`property`、`scale` 和 `offset`。CAB 映射缓存按规范化前缀生成稳定的文件名，服务重启后可复用。
+- 布局缓存使用 `manifest_layout_m305_v12_<签名>.json`，保留旧文件。材质贴图引用增加了 `name`、`property`、`scale` 和 `offset`。CAB 映射缓存按规范化前缀生成稳定的文件名，服务重启后可复用。
 - `/srd/layout/m305` 的 `lift` 单独记录升降台的 `mesh`、`mat`、`container` 和停靠结构名称 `landing`。前端从静态实例中找出两个停靠点，只移动 Lift_03_c。新增的 `bindingEvidence` 字典记录从原 prefab 核实的材质槽，`meshPathId` 以字符串保存以避免丢失 64 位精度。核对方法见 [M305.md](M305.md)。
 - 解析时过滤雪层、遮蔽代理和图案遮罩，避免它们覆盖基础贴图。优先使用每个 prefab 子节点上的原始材质顺序。网页端按图集 UV 处理合并模型，石铺地面优先使用逐槽材质。铁网和灯具的 Special 贴图分别提供 Alpha 镂空和 R 通道发光。
 - m305 同样将实例 X 坐标和绕 Y、Z 的角度取反，按 YXZ 顺序应用旋转。网页服务附加探索模式的夜间 V2 配置。前端不会使用展厅的反射平面或展柜灯光。
@@ -77,22 +77,27 @@
 
 网页网关在请求 <code>/api/scene?scene=chapter01</code> 或 <code>?scene=belobog</code> 时加载 square。单场景入口同样可用。网关读取本机 <code>data/layout/_meta/chapter01_topology.json</code>，将当前地点、节点和有向边放进 scene 清单的 <code>chapter.current / nodes / edges</code>。缺少此文件时保持原单场景模式。
 
-- 13 个原楼层按 floor_scene_mapping 关联。10102004 对应本地 INT_BoxingClub，独立竞技场保留 m305。城市战场使用 BAT_Area_Square_01，廉价客房使用 INT_Orphanage_01_Room。
-- 23 条原始有向边保留 group 和 entity。同一来源楼层的相同 WayPoint 合用一个交互点。没有 WayPoint 世界变换，户外入口采用地标附近可通行的坐标，室内从出生点按碰撞探测短路径。回程存在时使用对应入口附近的落点，否则保留目标场景正常出生点。
-- 另加四组双向接驳，边上设置 connector，地图用虚线区分。行政区广场 ↔ 磐岩镇、行政区广场 ↔ 城市战场、磐岩镇 ↔ 大矿区、搏击俱乐部 ↔ 搏击竞技场。每次只切换一条边，URL 中 from 是来处，goal 是后续目的地。探索记录只保存在当前浏览器。
-- 原有 data/layout/&lt;id&gt;/blocks 优先。七个新增场景可从 scenes.json 的 stage 定位到本机 data/tbg-sparse/Stages/Outputs/Chapter01/Stages/&lt;stage&gt;_StageData/Blocks。它们使用 v11 布局缓存。网页只接收服务解析后的资源引用。
-- 运行 <code>node test-chapter.mjs --graph</code> 可与同目录 MazeFloorConnectivity.json 核对方向和 WayPoint，验证任意两站的连通性。启动两项服务后运行 <code>node test-chapter.mjs</code> 验证网页、键盘过门和换区。另运行 <code>node test-chapter.mjs --paths</code> 检查室外入口的步行路线和磐岩镇折返梯。测试截图保存在 data/checks 下。
+### 原始门与出生点
+
+在项目根目录运行 <code>node prepare-waypoints.mjs</code>。默认读取 data/tbg-sparse 里已有的 JSON 或其 Git 缓存，不联网。也可以在命令后加本地数据根目录。生成的 data/chapter01/routes.json 只保存在本机。章节索引或源数据变动后重新运行，再刷新网页。没有该文件时，网关兼容之前的估算入口和 Demo 接驳。
+
+- 输入包括 ExcelOutput/MapEntrance.json、Config/LevelOutput/RuntimeFloor、SharedRuntimeGroup 及入口引用的 NPCDialogue 和 Mission/Act 文件。本机稀疏仓库使用提交 2528556。若仅有文件名而尚无内容，需要先补齐所需 JSON。地图和触发器使用同一份布局坐标系。
+- RuntimeFloor 的 StartGroupIndex 是 GroupInstanceList 的零基下标。StartAnchorID 指向组内的 AnchorList。场景切换按 group 和 entity 找到 PropList 中的门，读取 EnterMapEntranceID 并在 MapEntrance 取目的楼层和出生组。对话门从 NPCList 跟到对应的 EnterMapByCondition。明确指定的 StartGroupID 和 StartAnchorID 优先于默认值。
+- 门使用实体坐标、绕竖轴旋转后的 Trigger.Offset 与半径或盒体。转换至渲染坐标时镜像 X 和朝向，随后以碰撞网格校正。URL 中 from 记录来处，via 是真实 EntranceID，goal 是后续目的地。多扇门通往同一场景时，地图可用最近的门，现场使用实际触发的门。探索记录保存在浏览器。
+- 楼层索引确认 10102004 为搏击俱乐部，20121001 为大矿区，20122001 为铆钉镇，20136001 为旧武器试验场。行政区 ↔ 磐岩镇通过列车与 NPC 切换。磐岩镇可直接进矿区，或经铆钉镇去试验场。三条宾馆间接连接按门的实际目的地逐段走。城市战场没有探索入口，只能从地图预览。
+- 原有 data/layout/&lt;id&gt;/blocks 优先。其余场景按 scenes.json 的 stage 查找 data/tbg-sparse/Stages/Outputs/Chapter01/Stages/&lt;stage&gt;_StageData/Blocks。通用布局缓存为 v12。
+- 运行 <code>node test-chapter.mjs --graph</code> 核对楼层、引用表与连通性。启动两项服务后运行 <code>node test-chapter.mjs</code> 验证网页、按键及切换。另运行 <code>node test-chapter.mjs --paths</code> 测试可走路径、车站和磐岩镇楼梯。运行 <code>node test-chapter.mjs --train</code> 从广场初始位置用键盘走到列车并往返。截图保存在 data/checks 下。
 
 ## 通用场景接入
 
 1. 在本地 `data/layout/<id>/` 放置一个 `*_StageData.json`，将独立区域的 `*_BlockData.json` 放在 `blocks/` 子目录。每个独立 Stage 使用一个目录。id 可用字母、数字、下划线和短横线。仅有 blocks 时也可解析实例。当前跳过文件名含 `_BAT_` 的战斗副本和未启用的实例。
-2. 服务模式下直接访问 `http://127.0.0.1:5190/?scene=<id>`。布局来自本机，服务按引用读取用户提供的资源包。已验证的室内布局均为世界坐标，采用 Unity 到 Three.js 的 X 轴镜像和 YXZ 变换。分块自身另有局部偏移的场景需要另外检查。
+2. 服务模式下直接访问 `http://127.0.0.1:5190/?scene=<id>`。布局来自本机，服务按引用读取用户提供的资源包。服务先按 BlockNodeConfigList 应用块平移和绕 Y 轴旋转，客户端再镜像 X 并采用 YXZ 变换。未处理含俯仰、翻滚或缩放的父块。
 3. 可选的 [scenes.json](SrData/descriptors/scenes.json) 支持 name、group、module、chapter、spawn 和 yaw。分组内第一个场景为默认入口。module 是独立建筑的预览前缀，缺少 blocks 时才用于拼装预览。常规接入无需列出模型或材质。若指定 spawn，请使用前端坐标和角度制 yaw。修改描述文件后重新构建并重启服务。
 4. SceneCatalog 从 StageData 文件名取得环境标识，Node 在配置的 environmentRoot 查找对应的 CloseView V2 文件。若更换章节，需确保该目录中有相应文件。缺少配置时可用默认照明。运行时按灯具位置补光，使用深度近似接触阴影。动态机关、原版反射探针及跨场景门逻辑不在本次自动装配范围内。
 
 ### 核查方法
 
-- `GET /srd/layout/<id>` 的 layoutSource 为 blocks 或 module。v10 布局缓存签名包含场景配置、分块文件名和内容。布局更新后自动生成新清单，旧缓存仍保留。
+- `GET /srd/layout/<id>` 的 layoutSource 为 blocks 或 module。v12 布局缓存签名包含场景配置、StageData、分块文件名和内容。布局更新后自动生成新清单，旧缓存仍保留。
 - 先查看 stats.placements、skipped、convertErrors、bindingErrors 和 resolvedPrefabs。按 bindingEvidence 查每个渲染节点的原始槽位和资源来源。共同目录下的投影材质按真实容器路径识别，避免同名投影子网格覆盖主体。独立 AO 贴花与纯投影网格不当作实体绘制。
 - stats.missingMaps 仅列出没有基础颜色图的材质。当前客房窗及透明玻璃只有反射立方图引用，客户端采用透明材质和当前场景的环境反射近似。
 - `node test-interiors.mjs` 核对四份实际布局、每个节点的贴图请求、V2 照明、出生、键盘移动、复位及区域切换。坐标方向检查包括走廊的 270° 碰撞根变换。`node test-srd-scenes.mjs`、`node test-lift.mjs` 和 `node test-lift.mjs --call` 用于回归原有场景。

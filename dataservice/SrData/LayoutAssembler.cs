@@ -28,6 +28,32 @@ public sealed class LayoutAssembler
         public float[] bounds;
     }
 
+    public static List<Placement> ParseStage(string[] blocks, string stageFile)
+    {
+        var items = blocks.SelectMany(ParseBlock).ToList();
+        if (stageFile == null) return items;
+        using var stage = JsonDocument.Parse(File.ReadAllText(stageFile));
+        if (!stage.RootElement.TryGetProperty("BlockNodeConfigList",out var nodes)) return items;
+        var groups = items.ToLookup(p => p.block,StringComparer.OrdinalIgnoreCase);
+        foreach (var node in nodes.EnumerateArray())
+        {
+            if (!node.TryGetProperty("BlockName",out var name)) continue;
+            float F(string key) => node.TryGetProperty(key,out var n) ? n.GetSingle() : 0;
+            var x = F("PosX"); var y = F("PosY"); var z = F("PosZ"); var yaw = F("RotY");
+            if (x == 0 && y == 0 && z == 0 && yaw == 0) continue;
+            var s = MathF.Sin(yaw*MathF.PI/180);
+            var c = MathF.Cos(yaw*MathF.PI/180);
+            foreach (var p in groups[name.GetString()])
+            {
+                // Unity coordinates, before the client mirrors X. Keep local
+                // bounds untouched for prefab identity checks in the resolver.
+                (p.px,p.py,p.pz) = (x+c*p.px+s*p.pz,y+p.py,z-s*p.px+c*p.pz);
+                p.rotY += yaw;
+            }
+        }
+        return items;
+    }
+
     // Parse one block json file into placements (missing numeric fields default to identity).
     public static List<Placement> ParseBlock(string path)
     {

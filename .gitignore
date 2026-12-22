@@ -14,6 +14,8 @@ export_*/
 *.p12
 /技术评估与开发路线.md
 /首期任务与验收单.md
+data/layout
+research/*
 
 # Game asset files and Unity dumps outside the data directory
 *.glb

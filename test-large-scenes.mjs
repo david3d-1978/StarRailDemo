@@ -43,7 +43,7 @@ try{
       })
       const pos=async()=> (await page.getAttribute('#stats','data-position')).split(',').map(Number)
       const shot=async tag=>page.screenshot({path:output+id+'-'+tag+'.jpg',quality:94})
-      await page.goto(base+'/?scene='+id)
+      await page.goto(base+'/?scene='+id+'&entry=auto')
       await page.locator('#stats[data-ready=true]').waitFor()
       const ready=await page.evaluate(()=>Math.round(performance.now()))
       assert.equal(await page.innerText('#warning'),'')

@@ -842,14 +842,15 @@ app.MapGet("/srd/layout/{id}", (string id) =>
     var def = catalog.Lookup(id);
     var blocks = catalog.Blocks(id);
     if (def == null) return Results.NotFound();
-    var version = modern ? (def.stage != null ? "_v11_" : "_v10_") + SceneCatalog.Revision(def,blocks) : "";
+    var stageFile = modern ? catalog.StageFile(id) : null;
+    var version = modern ? "_v12_" + SceneCatalog.Revision(def,blocks,stageFile) : "";
     var cacheFile = Path.Combine(cacheDir, "manifest_layout_" + id + version + ".json");
     if (File.Exists(cacheFile))
         return Results.Text(File.ReadAllText(cacheFile), "application/json");
     try
     {
         var la = new LayoutAssembler(index, loader, game);
-        var placements = blocks.SelectMany(LayoutAssembler.ParseBlock).ToList();
+        var placements = LayoutAssembler.ParseStage(blocks,stageFile);
         var chapter = SceneCatalog.Chapter(def,placements);
         var preview = blocks.Length == 0 ? def.module : null;
         var fullMap = cfg["FullMapPath"] ?? Path.Combine(Path.GetDirectoryName(indexPath)!, "sr_full.map");

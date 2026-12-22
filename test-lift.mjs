@@ -91,7 +91,7 @@ try{
         text:guide.textContent,jpg:record?document.querySelector('canvas').toDataURL('image/jpeg',.92).split(',')[1]:null}
     }
   })
-  await page.goto(base+'/?scene=m305'+(call?'&entry=ring':''))
+  await page.goto(base+'/?scene=m305'+(call?'&entry=ring':'&entry=upper'))
   await page.locator('#stats[data-ready=true]').waitFor({timeout:45000})
   await page.evaluate(async()=>new Promise(resolve=>requestAnimationFrame(t=>{window.testClock=t;resolve()})))
   await frame(3)

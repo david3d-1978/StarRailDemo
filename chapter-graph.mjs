@@ -7,7 +7,7 @@ const names={
   hotel_corridor:'宾馆走廊',hotel_lobby:'宾馆大堂',hotel_room:'宾馆客房',
   museum:'历史文化博物馆',city_battlefield:'城市战场',undercity:'磐岩镇',
   cheap_room:'廉价客房',clinic:'娜塔莎的诊所',boxing_club:'搏击俱乐部',
-  m201:'大矿区',m305:'搏击竞技场'
+  m201:'大矿区',m202:'铆钉镇',m305:'搏击竞技场'
 }
 const extras=[
   ['square','undercity','上下层接驳'],
@@ -46,12 +46,33 @@ export function chapterGraph(source){
   return {nodes,edges}
 }
 
+export function withWaypoints(graph,index){
+  if(index.version!==1)throw Error('请重新生成第一章入口索引')
+  const nodes=graph.nodes.filter(n=>!n.extra)
+  for(const [id,floor] of Object.entries(index.additional)){
+    nodes.push({id,floor,name:id==='m305'?'旧武器试验场':names[id],plane:Math.floor(floor/1000)})
+  }
+  const edges=[]
+  for(const link of index.links){
+    const edge=edges.find(e=>e.from===link.from&&e.to===link.to)
+    if(edge)edge.doors.push(link)
+    else edges.push({from:link.from,to:link.to,doors:[link]})
+  }
+  // The battle-only floor has no exploration entrance. Keep a map preview.
+  for(const e of graph.edges.filter(e=>e.connector&&[e.from,e.to].includes('city_battlefield')))
+    edges.push({...e,preview:true})
+  return {nodes,edges,defaults:index.defaults,indirect:index.indirect}
+}
+
 export async function chapterFor(scene){
   const current=({hotel:'hotel_lobby','hotel-room':'hotel_room','hotel-corridor':'hotel_corridor'})[scene]||scene
   if(!Object.hasOwn(names,current))return null
   let text
   try{text=await readFile('data/layout/_meta/chapter01_topology.json','utf8')}
   catch(e){if(e.code==='ENOENT')return null;throw e}
-  const graph=chapterGraph(JSON.parse(text.replace(/^\uFEFF/,'')))
+  let graph=chapterGraph(JSON.parse(text.replace(/^\uFEFF/,'')))
+  try{
+    graph=withWaypoints(graph,JSON.parse(await readFile('data/chapter01/routes.json','utf8')))
+  }catch(e){if(e.code!=='ENOENT')throw e}
   return graph.nodes.some(n=>n.id===current)?{current,...graph}:null
 }

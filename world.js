@@ -1,4 +1,4 @@
-import {placeGates} from './chapter.js'
+import {placeGates,landingFor} from './chapter.js'
 import * as T from 'three'
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
 import {FBXLoader} from 'three/addons/loaders/FBXLoader.js'
@@ -168,9 +168,16 @@ export async function loadWorld(scene,warn,report,renderer){
   for(const message of config.lighting?.warnings||[])warn(message)
   if(config.format==='srd/1'&&config.type==='scene'){
     config.large=!!(config.requiresLayout&&config.layout?.instances.length>1200)
-    // Boulder Town's switchback stair risers measure 25–27 cm.
-    const collision=new CollisionWorld(config.sceneId==='undercity' ? .30 : undefined)
+    // Town stairs have risers above the normal 22 cm step.
+    const collision=new CollisionWorld(['undercity','square','m202'].includes(config.sceneId) ? .30 : undefined)
+    if(config.sceneId==='m305'&&config.chapter?.defaults)config.name='旧武器试验场'
     const srd=await loadSrdWorld(config,scene,warn,report,collision,renderer)
+    const params=new URLSearchParams(location.search)
+    const landing=landingFor(config.chapter,params,collision)
+    if(landing?.position){
+      srd.spawn.copy(landing.position)
+      config.yaw=landing.yaw
+    }else if(landing)warn('原始锚点下方无可走地面，已改用安全出生点')
     let entryPitch
     if(config.requiresLayout){
       if(config.areas?.length>1){
@@ -181,11 +188,11 @@ export async function loadWorld(scene,warn,report,renderer){
         picker.onchange=()=>{
           const url=new URL(location.href)
           url.searchParams.set('scene',picker.value)
-          for(const k of ['entry','from','goal'])url.searchParams.delete(k)
+          for(const k of ['entry','from','goal','via'])url.searchParams.delete(k)
           location.href=url.href
         }
       }
-      if(config.autoSpawn){
+      if(config.autoSpawn&&!landing?.position){
         const entry=findEntry(srd.layoutInfo.group,collision)
         if(entry){srd.spawn.copy(entry.p);config.yaw=entry.yaw}
       }
@@ -201,9 +208,10 @@ export async function loadWorld(scene,warn,report,renderer){
       const url=new URL(location.href)
       const entry=document.getElementById('arenaEntry')
       const requested=url.searchParams.get('entry')
-      entry.value=['stairs','ring','lift'].includes(requested)?requested:'upper'
+      entry.value=landing?.position?'original':['stairs','ring','lift'].includes(requested)?requested:'upper'
       entry.onchange=()=>{
         url.searchParams.delete('from')
+        url.searchParams.delete('via')
         url.searchParams.set('entry',entry.value)
         location.href=url.href
       }
@@ -246,7 +254,8 @@ export async function loadWorld(scene,warn,report,renderer){
       collision.place(srd.spawn)
     }
     const yaw=T.MathUtils.degToRad(config.yaw??0)
-    const travel=placeGates(config.chapter,srd.spawn,yaw,collision,new URLSearchParams(location.search).get('from'))
+    const travel=placeGates(config.chapter,srd.spawn,yaw,collision,params.get('from'),landing)
+    if(travel?.missing?.length)warn(travel.missing.length+' 个入口未找到可走地面，可从地图换区')
     window.__travel=travel
     return {
       travel,spawn:srd.spawn??new T.Vector3().fromArray(config.spawn),

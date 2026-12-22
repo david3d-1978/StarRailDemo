@@ -79,7 +79,7 @@ try{
       }
     }
     const start=await pos()
-    assert(start.every(Number.isFinite)&&Math.abs(start[1])<.3,id+' floor '+start)
+    assert(start.every(Number.isFinite)&&Math.abs(start[1]-(await page.evaluate(()=>window.__travel?.landing?.anchor.point[1]??0)))<.3,id+' floor '+start)
     await page.keyboard.press('h')
     await page.waitForTimeout(350)
     await shot(id,'spawn')
@@ -91,7 +91,10 @@ try{
       },start,{timeout:9000})
     }finally{await page.keyboard.up('w')}
     const finish=await pos()
-    assert(Math.abs(finish[1]-start[1])<.32,id+' ground step')
+    const rise=finish[1]-start[1]
+    // At the authored hotel entrance W immediately ascends the main stairs.
+    if(id==='hotel_lobby'&&start[1]<-6)assert(rise>0&&rise<1.6,'lobby stairs '+rise)
+    else assert(Math.abs(rise)<.32,id+' ground step')
     console.log(id,state.count,'placements',rendererCount,'renderers',start,'->',finish)
     await page.waitForTimeout(400)
     await shot(id,'walk')

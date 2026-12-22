@@ -20,6 +20,10 @@
   "m201": {
     "name": "大矿区"
   },
+  "m202": {
+    "name": "铆钉镇",
+    "stage": "Chap01_MAZ_M202_MainLine_01"
+  },
   "undercity": {
     "name": "磐岩镇"
   },
