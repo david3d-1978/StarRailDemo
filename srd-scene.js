@@ -154,7 +154,10 @@ function museumScene(config){
 export function createSrdSceneLoader(config,warn,scene){
   // museum hall treatments (vault/pool/wash/marble inlay) only apply to the museum;
   // other scenes render straight PBR with the game's own packed-channel values
-  const isMuseumScene=museumScene(config)
+  // The old museum-only material heuristics are retired: museum renders through
+  // the same generic layout/material path as every other scene. slotsForMesh
+  // stays as a generic fallback when a mesh has no authored material names.
+  const isMuseumScene=false
   const arena=config.sceneId==='m305'||config.layout?.scene==='m305'
   const texCache=new Map()
   async function tex(ref,srgb){
@@ -358,7 +361,7 @@ export function createSrdSceneLoader(config,warn,scene){
       }
       mesh.receiveShadow=!/fakeskybox/i.test(part.name)
       mesh.castShadow=mesh.receiveShadow
-      const slots=isMuseumScene?slotsForMesh(mesh.name):null
+      const slots=slotsForMesh(mesh.name)
       const base=mesh.name.replace(/_?lod\d*$/i,'').toLowerCase()
       const keys=Object.keys(config.materials||{})
       const stemKey=keys.find(k=>k.toLowerCase()==='m_'+base)||
@@ -524,6 +527,7 @@ const slotMaterial={
 
 // resolve mesh material slot list: match mesh name against room+suffix table entries
 function slotsForMesh(meshName){
+  if(!/^chap01_int_museum_01_/i.test(meshName))return null
   const n=meshName.toLowerCase().replace(/^chap01_int_museum_01_/,'').replace(/_lod0.*$/,'')
   let best=null
   for(const key of Object.keys(slotTable)){
