@@ -1,0 +1,39 @@
+{
+  "displayName": "克拉拉 · 默认外观",
+  "container": "assets/asbres/characters/avatar/klara/avatar_00/",
+  "height": 1.45,
+  "clips": {
+    "idle": "Avatar_Klara_00_Ani_StandBy",
+    "walk": "Avatar_Klara_00_Adv_Ani_Walk",
+    "run": "Avatar_Klara_00_Adv_Ani_Run",
+    "startL": "Avatar_Klara_00_Adv_Ani_Run_BS_L",
+    "startR": "Avatar_Klara_00_Adv_Ani_Run_BS_R",
+    "walkStopL": "Avatar_Klara_00_Adv_Ani_WalkStop_L",
+    "walkStopR": "Avatar_Klara_00_Adv_Ani_WalkStop_R",
+    "runStopL": "Avatar_Klara_00_Adv_Ani_RunStop_L",
+    "runStopR": "Avatar_Klara_00_Adv_Ani_RunStop_R",
+    "turn90L": "Avatar_Klara_00_Adv_Ani_Turn_90_L",
+    "turn90R": "Avatar_Klara_00_Adv_Ani_Turn_90_R",
+    "turn180L": "Avatar_Klara_00_Adv_Ani_Turn_180_L",
+    "turn180R": "Avatar_Klara_00_Adv_Ani_Turn_180_R",
+    "reverseL": "Avatar_Klara_00_Adv_Ani_Run_TurnLeft_R",
+    "reverseR": "Avatar_Klara_00_Adv_Ani_Run_TurnRight_L",
+    "poseIdleshow": "Avatar_Klara_00_Adv_Ani_Common_IdleShow",
+    "poseCovermouth": "Avatar_Klara_00_Adv_Ani_CoverMouth01Loop"
+  },
+  "meshes": {
+    "Body": [
+      "Klara_00_Mat_Body1_D",
+      "Klara_00_Mat_Body1_S",
+      "Klara_00_Mat_Body2_D",
+      "Klara_00_Mat_Body2_S"
+    ],
+    "Face": "Klara_00_Mat_Face",
+    "Face_Mask": false,
+    "Hair": "Klara_00_Mat_Hair",
+    "Weapon": false,
+    "Weapon1": false
+  },
+  "materials": {},
+  "source": "service"
+}

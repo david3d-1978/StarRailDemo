@@ -1,0 +1,39 @@
+{
+  "displayName": "布洛妮娅 · 默认外观",
+  "container": "assets/asbres/characters/avatar/bronya/avatar_00/",
+  "height": 1.68,
+  "clips": {
+    "idle": "Avatar_Bronya_00_Ani_StandBy",
+    "walk": "Avatar_Bronya_00_Adv_Ani_Walk",
+    "run": "Avatar_Bronya_00_Adv_Ani_Run",
+    "startL": "Avatar_Bronya_00_Adv_Ani_Run_BS_L",
+    "startR": "Avatar_Bronya_00_Adv_Ani_Run_BS_R",
+    "walkStopL": "Avatar_Bronya_00_Adv_Ani_WalkStop_L",
+    "walkStopR": "Avatar_Bronya_00_Adv_Ani_WalkStop_R",
+    "runStopL": "Avatar_Bronya_00_Adv_Ani_RunStop_L",
+    "runStopR": "Avatar_Bronya_00_Adv_Ani_RunStop_R",
+    "turn90L": "Avatar_Bronya_00_Adv_Ani_Turn_90_L",
+    "turn90R": "Avatar_Bronya_00_Adv_Ani_Turn_90_R",
+    "turn180L": "Avatar_Bronya_00_Adv_Ani_Turn_180_L",
+    "turn180R": "Avatar_Bronya_00_Adv_Ani_Turn_180_R",
+    "reverseL": "Avatar_Bronya_00_Adv_Ani_Run_TurnLeft_R",
+    "reverseR": "Avatar_Bronya_00_Adv_Ani_Run_TurnRight_L",
+    "poseIdleshow": "Avatar_Bronya_00_Adv_Ani_Common_IdleShow",
+    "poseAkimbo": "Avatar_Bronya_00_Adv_Ani_Akimbo02Loop"
+  },
+  "meshes": {
+    "Body": [
+      "Bronya_00_Mat_Body1_D",
+      "Bronya_00_Mat_Body1_S",
+      "Bronya_00_Mat_Body2_D",
+      "Bronya_00_Mat_Body2_S"
+    ],
+    "Face": "Bronya_00_Mat_Face",
+    "Face_Mask": false,
+    "Hair": "Bronya_00_Mat_Hair",
+    "Weapon": false,
+    "Weapon1": false
+  },
+  "materials": {},
+  "source": "service"
+}

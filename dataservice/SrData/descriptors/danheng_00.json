@@ -1,0 +1,37 @@
+{
+  "displayName": "丹恒 · 默认外观",
+  "container": "assets/asbres/characters/avatar/danheng/avatar_00/",
+  "height": 1.78,
+  "clips": {
+    "idle": "Avatar_Danheng_00_Ani_StandBy",
+    "walk": "Avatar_Danheng_00_Adv_Ani_Walk",
+    "run": "Avatar_Danheng_00_Adv_Ani_Run",
+    "startL": "Avatar_Danheng_00_Adv_Ani_Run_BS_L",
+    "startR": "Avatar_Danheng_00_Adv_Ani_Run_BS_R",
+    "walkStopL": "Avatar_Danheng_00_Adv_Ani_WalkStop_L",
+    "walkStopR": "Avatar_Danheng_00_Adv_Ani_WalkStop_R",
+    "runStopL": "Avatar_Danheng_00_Adv_Ani_RunStop_L",
+    "runStopR": "Avatar_Danheng_00_Adv_Ani_RunStop_R",
+    "turn90L": "Avatar_Danheng_00_Adv_Ani_Turn_90_L",
+    "turn90R": "Avatar_Danheng_00_Adv_Ani_Turn_90_R",
+    "turn180L": "Avatar_Danheng_00_Adv_Ani_Turn_180_L",
+    "turn180R": "Avatar_Danheng_00_Adv_Ani_Turn_180_R",
+    "reverseL": "Avatar_Danheng_00_Adv_Ani_Run_TurnLeft_R",
+    "reverseR": "Avatar_Danheng_00_Adv_Ani_Run_TurnRight_L",
+    "poseIdleshow": "Avatar_DanHeng_00_Adv_Ani_Common_IdleShow",
+    "poseAkimbo": "Avatar_DanHeng_00_Adv_Ani_Akimbo02Loop"
+  },
+  "meshes": {
+    "Body": [
+      "DanHeng_00_Mat_Body_D",
+      "DanHeng_00_Mat_Body_S"
+    ],
+    "Face": "DanHeng_00_Mat_Face",
+    "Face_Mask": false,
+    "Hair": "DanHeng_00_Mat_Hair",
+    "Weapon": false,
+    "Weapon1": false
+  },
+  "materials": {},
+  "source": "service"
+}

@@ -1,0 +1,39 @@
+{
+  "displayName": "杰帕德 · 默认外观",
+  "container": "assets/asbres/characters/avatar/gepard/avatar_00/",
+  "height": 1.85,
+  "clips": {
+    "idle": "Avatar_Gepard_00_Ani_StandBy",
+    "walk": "Avatar_Gepard_00_Adv_Ani_Walk",
+    "run": "Avatar_Gepard_00_Adv_Ani_Run",
+    "startL": "Avatar_Gepard_00_Adv_Ani_Run_BS_L",
+    "startR": "Avatar_Gepard_00_Adv_Ani_Run_BS_R",
+    "walkStopL": "Avatar_Gepard_00_Adv_Ani_WalkStop_L",
+    "walkStopR": "Avatar_Gepard_00_Adv_Ani_WalkStop_R",
+    "runStopL": "Avatar_Gepard_00_Adv_Ani_RunStop_L",
+    "runStopR": "Avatar_Gepard_00_Adv_Ani_RunStop_R",
+    "turn90L": "Avatar_Gepard_00_Adv_Ani_Turn_90_L",
+    "turn90R": "Avatar_Gepard_00_Adv_Ani_Turn_90_R",
+    "turn180L": "Avatar_Gepard_00_Adv_Ani_Turn_180_L",
+    "turn180R": "Avatar_Gepard_00_Adv_Ani_Turn_180_R",
+    "reverseL": "Avatar_Gepard_00_Adv_Ani_Run_TurnLeft_R",
+    "reverseR": "Avatar_Gepard_00_Adv_Ani_Run_TurnRight_L",
+    "poseIdleshow": "Avatar_Gepard_00_Adv_Ani_Common_IdleShow",
+    "poseAkimbo": "Avatar_Gepard_00_Adv_Ani_Akimbo02Loop"
+  },
+  "meshes": {
+    "Body": [
+      "Gepard_00_Mat_Body1_D",
+      "Gepard_00_Mat_Body1_S",
+      "Gepard_00_Mat_Body2_D",
+      "Gepard_00_Mat_Body2_S"
+    ],
+    "Face": "Gepard_00_Mat_Face",
+    "Face_Mask": false,
+    "Hair": "Gepard_00_Mat_Hair",
+    "Weapon": false,
+    "Weapon1": false
+  },
+  "materials": {},
+  "source": "service"
+}

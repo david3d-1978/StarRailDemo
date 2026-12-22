@@ -17,7 +17,12 @@
     "turn180L": "Avatar_Pearl_00_Adv_Ani_Turn_180_L",
     "turn180R": "Avatar_Pearl_00_Adv_Ani_Turn_180_R",
     "reverseL": "Avatar_Pearl_00_Adv_Ani_Run_TurnLeft_R",
-    "reverseR": "Avatar_Pearl_00_Adv_Ani_Run_TurnRight_L"
+    "reverseR": "Avatar_Pearl_00_Adv_Ani_Run_TurnRight_L",
+    "poseIdleshow": "Avatar_Pearl_00_Adv_Ani_Common_IdleShow",
+    "poseAkimbo": "Avatar_Pearl_00_Adv_Ani_Akimbo02Loop",
+    "poseBow": "Avatar_Pearl_00_Adv_Ani_Bow01",
+    "poseBye": "Avatar_Pearl_00_Adv_Ani_Bye01",
+    "poseCovermouth": "Avatar_Pearl_00_Adv_Ani_CoverMouth01Loop"
   },
   "meshes": {
     "Body": [
@@ -57,7 +62,9 @@
       "toon": {
         "kind": "hair"
       },
-      "fill": 0.55
+      "fill": 0.55,
+      "rampWarm": "Avatar_Pearl_00_Hair_Cool_Ramp",
+      "rampCool": "Avatar_Pearl_00_Hair_Cool_Ramp"
     }
   },
   "source": "service"

@@ -99,7 +99,7 @@ async function init(){
  const names=[...palette.keys()].map(m=>(m.name||'未命名')+(m.map?' ✓':''))
  $('names').textContent=[...new Set(names)].join(' / ')
  // character switcher: navigate with ?char= preserving scene and other params
- const CHARACTERS=[['mar_7th_00','三月七'],['pearl_00','真珠']]
+ const CHARACTERS=[['mar_7th_00','三月七'],['pearl_00','真珠'],['gepard_00','杰帕德'],['danheng_00','丹恒'],['bronya_00','布洛妮娅'],['seele_00','希儿'],['klara_00','克拉拉']]
  const charSel=document.createElement('select')
  charSel.style.cssText='background:#0c1c31;color:#d8e6ff;border:1px solid #3a5a80;border-radius:6px;margin-right:6px'
  for(const [id,name] of CHARACTERS)charSel.add(new Option(name,id))
