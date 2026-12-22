@@ -43,10 +43,17 @@ body.clean aside,body.clean footer{display:none}
 canvas{touch-action:none}
 footer{font-size:13px;padding:9px 16px;display:flex;gap:14px;flex-wrap:wrap;max-width:94%}
 kbd{font:600 12px system-ui;color:#ffd896}
+#minimap{position:absolute;right:3%;bottom:5%;width:192px;height:192px;border-radius:50%;
+ border:2px solid #ffda9299;box-shadow:0 0 18px #0008;background:#0a1626;overflow:hidden}
+#minimap[hidden],body.clean #minimap{display:none}
+#minimap canvas{display:block}
+#minimap small{position:absolute;top:6px;left:50%;transform:translateX(-50%);color:#ffe9a8;font-size:10px;letter-spacing:1px;text-shadow:0 0 4px #000}
+
 </style>
 <button hidden id="openMap"><kbd>M</kbd>　贝洛伯格　<span id="currentArea"></span></button>
 <button hidden id="gateHint"></button>
 <div hidden id="gatePin" aria-hidden="true"></div>
+<div hidden id="minimap"><canvas id="minimapCanvas"></canvas><small>北</small></div>
 <dialog id="chapterMap" aria-labelledby="atlasTitle">
   <header><strong id="atlasTitle">贝洛伯格</strong> <span id="explored"></span>
     <button id="closeMap" aria-label="关闭地图">×</button></header>

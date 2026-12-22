@@ -5,6 +5,7 @@ import {FollowCamera} from './camera.js'
 import {loadCharacter} from './loader.js'
 import {characterShader} from './toon.js'
 import {loadWorld} from './world.js'
+import {createMinimap} from './minimap.js'
 import {museumLighting,arenaLighting,stageLighting} from './atmosphere.js'
 // Cover the HUD as well as the canvas, including while the scene is loading.
 document.addEventListener('contextmenu',e=>e.preventDefault())
@@ -132,6 +133,9 @@ async function init(){
  const lift=world?.lift,guide=$('liftGuide')
  const travel=setupTravel(world?.travel,model,camera,()=>{keys.clear();turn=0},
    ()=>paused||lift?.moving||lift?.guide(model.position).key==='F')
+ const minimap=world?createMinimap(r,scene,world,model,camera):null
+ window.__minimap=minimap
+ window.__travel=travel
  function interact(code){
    if(!lift||lift.moving||paused)return
    const cue=lift.guide(model.position)
@@ -189,6 +193,7 @@ async function init(){
  window.onkeydown=e=>{
    if(e.altKey||e.ctrlKey||e.metaKey||e.repeat)return
    if(travel?.key(e.code))return
+   if(minimap?.key(e.code))return
    if(e.code==='KeyF'||e.code==='KeyG'){interact(e.code.slice(3));return}
    if(e.code==='ShiftLeft'||e.code==='ShiftRight'){
      if(clips.run){run=!run;showGait()}
@@ -206,6 +211,10 @@ async function init(){
  window.onkeyup=e=>keys.delete(e.code)
  window.onblur=()=>{keys.clear();turn=0}
 
+ if(minimap){
+   // Streamed blocks settle within seconds; capture again while instances arrive.
+   for(const delay of [1800,5000,10000])setTimeout(()=>{try{minimap.capture()}catch(e){console.warn('minimap',e)}},delay)
+ }
  const report=bones+' 骨骼 · '+palette.size+' 材质 · '+tris+' 面 · '+Math.round(performance.now()-start)+' ms'
  const direction=new T.Vector3(),up=new T.Vector3(0,1,0),zero=new T.Vector3()
  let last=performance.now()
@@ -246,6 +255,7 @@ async function init(){
  shader?.({enabled:cartoon,outline:$('ink').checked,temperature:Number($('warm').value),
     gloss:Number($('gloss').value),shadow:Number($('shade').value)})
  world?.prepareView?.(cam)
+ minimap?.update(travel?.gateMarks)
  if(atmosphere)atmosphere.render(cam)
  else r.render(scene,cam)
  })

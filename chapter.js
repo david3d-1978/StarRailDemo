@@ -358,5 +358,7 @@ export function setupTravel(travel,model,camera,stop,blocked){
     if(code==='KeyF'&&near&&!blocked()){enter();return true}
     return false
   }
-  return {update,key,get busy(){return dialog.open||loading}}
+  return {update,key,
+  get busy(){return dialog.open||loading},
+  get gateMarks(){return gates.map(g=>({p:g.p,connector:!!g.links[0].connector,label:name(g.links[0].to)}))}}
 }

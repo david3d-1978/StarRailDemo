@@ -28,6 +28,7 @@ const mime={'.css':'text/css; charset=utf-8','.js':'text/javascript','.html':'te
 const pages=new Set(['index.html','main.js','loader.js','animation.js','pose.js','toon.js','movement.js','camera.js','character.json','porter.glb'])
 pages.add('world.js')
 pages.add('chapter.js')
+pages.add('minimap.js')
 pages.add('chapter.css')
 pages.add('collision.js')
 pages.add('gallery.js')
