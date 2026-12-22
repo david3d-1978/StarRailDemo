@@ -175,8 +175,13 @@ export class Locomotion{
         rate=clamp(this.speed/pace,.24,1.18)
         distance=this.clip?.distance ? this.clip.distance(this.clock+dt*rate)-this.clip.distance(this.clock) : this.speed*dt
       }else{
-        distance=this.clip.distance?.(Math.min(d,this.clock+dt))-this.clip.distance?.(this.clock)||0
-        this.speed=Math.abs(distance)/Math.max(dt,.001)
+        // Run wind-up used to hold the character still for the full clip
+        // (0.65s) because these clips carry no root-motion distance. Move
+        // immediately and play the wind-up faster so starts feel responsive.
+        const pace=this.clips.run?.speed||4.8
+        this.speed=damp(this.speed,pace,20,dt)
+        distance=this.speed*dt
+        rate=1.9
       }
     }else if(this.state==='stop'){
       distance=this.stopScale*(this.clip.distance?.(this.clock+dt)-this.clip.distance?.(this.clock)||0)

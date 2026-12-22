@@ -147,6 +147,7 @@ async function mountCharacter(charId){
  model.updateMatrixWorld(true)
  const height=model.userData.visibleHeight??new T.Box3().setFromObject(model,true).getSize(new T.Vector3()).y
  player=new Locomotion(model,clips,world)
+ window.__player=player
  if(keepPos){model.position.copy(keepPos);model.rotation.y=keepYaw}
  if(camera)camera.setModel(model,height)
  else camera=new FollowCamera(cam,r.domElement,model,height,obstacles,world?.collision,world?.entryPitch)
