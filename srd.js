@@ -102,21 +102,39 @@ export function buildTexture(buf,{srgb=false}={}){
   const {header,region}=parseSrd(buf)
   const data=region(header.data)
   const f=header.format==='raw:26'?'bc4':header.format
+  // slice the mip chain (level 0 first) into per-level views so the GPU can
+  // trilinear-filter: without mips the ground's dense tiling shimmers on motion
+  const mipLevels=(blockBytes)=>{
+    const levels=[]
+    let off=0,mw=header.width,mh=header.height
+    const total=header.mipmaps||1
+    for(let i=0;i<total;i++){
+      const sz=Math.max(1,Math.ceil(mw/4))*Math.max(1,Math.ceil(mh/4))*blockBytes
+      if(off+sz>data.length)break
+      levels.push({data:data.subarray(off,off+sz),width:mw,height:mh})
+      off+=sz;mw=Math.max(1,mw>>1);mh=Math.max(1,mh>>1)
+    }
+    return levels
+  }
   if(f==='bc4'||f==='bc6h'||f==='raw:24'){
-    // Legacy SRD blobs may include the full mip chain. Upload level zero only.
-    const n=Math.ceil(header.width/4)*Math.ceil(header.height/4)*(f==='bc4'?8:16)
+    const blockBytes=f==='bc4'?8:16
+    const n=Math.ceil(header.width/4)*Math.ceil(header.height/4)*blockBytes
     if(data.length<n)throw Error(f+' 贴图数据不完整')
-    const texture=new T.CompressedTexture([{data:data.subarray(0,n),width:header.width,height:header.height}],
-      header.width,header.height,f==='bc4'?T.RED_RGTC1_Format:T.RGB_BPTC_UNSIGNED_Format)
-    texture.minFilter=T.LinearFilter
+    const levels=mipLevels(blockBytes)
+    const texture=new T.CompressedTexture(levels,header.width,header.height,
+      f==='bc4'?T.RED_RGTC1_Format:T.RGB_BPTC_UNSIGNED_Format)
+    texture.minFilter=levels.length>1?T.LinearMipmapLinearFilter:T.LinearFilter
+    texture.magFilter=T.LinearFilter
     texture.needsUpdate=true
     return texture
   }
   if(f==='bc7'||f==='bc1'||f==='bc3'||f==='bc5'){
-    const tex=new T.CompressedTexture([{data,width:header.width,height:header.height}],header.width,header.height)
+    const blockBytes=(f==='bc1'||f==='bc4')?8:16
+    const levels=mipLevels(blockBytes)
+    const tex=new T.CompressedTexture(levels,header.width,header.height)
     tex.format=f==='bc7'?T.RGBA_BPTC_Format:f==='bc5'?T.RED_GREEN_RGTC2_Format:f==='bc1'?T.RGB_S3TC_DXT1_Format:T.RGBA_S3TC_DXT5_Format
     tex.generateMipmaps=false
-    tex.minFilter=T.LinearFilter
+    tex.minFilter=levels.length>1?T.LinearMipmapLinearFilter:T.LinearFilter
     tex.magFilter=T.LinearFilter
     tex.colorSpace=srgb?T.SRGBColorSpace:T.NoColorSpace
     tex.wrapS=tex.wrapT=T.RepeatWrapping

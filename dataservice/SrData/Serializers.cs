@@ -184,8 +184,28 @@ public static class Serializers
         long mip0 = bpp < 0
             ? (long)Math.Max(1, (tex.m_Width + 3) / 4) * Math.Max(1, (tex.m_Height + 3) / 4) * (-bpp)
             : bpp > 0 ? (long)tex.m_Width * tex.m_Height * bpp : raw.Length;
-        if (mip0 > 0 && raw.Length > mip0) raw = raw[..(int)mip0];
-        w.Header["mipmaps"] = 1;
+        // Keep the full mip chain when present: mip filtering is what stops the
+        // ground's dense tiling textures from shimmering while running.
+        int mipCount = 1;
+        if (bpp != 0 && mip0 > 0)
+        {
+            long total = 0;
+            int mw = tex.m_Width, mh = tex.m_Height;
+            while (mw >= 1 && mh >= 1)
+            {
+                long sz = bpp < 0
+                    ? (long)Math.Max(1, (mw + 3) / 4) * Math.Max(1, (mh + 3) / 4) * (-bpp)
+                    : (long)mw * mh * bpp;
+                total += sz;
+                mw /= 2; mh /= 2;
+                mipCount++;
+            }
+            mipCount--;
+            if (raw.Length >= total) raw = raw[..(int)total];
+            else mipCount = 1;
+            if (mipCount == 1 && raw.Length > mip0) raw = raw[..(int)mip0];
+        }
+        w.Header["mipmaps"] = mipCount;
         w.Header["data"] = w.AddBuffer(raw);
         return w.Finish();
     }
