@@ -7,7 +7,7 @@ namespace SrData;
 
 // A prefab may be a group of differently transformed renderers, each with its own slot order.
 public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<string,string> lookup, string fullMap,
-    IReadOnlyDictionary<string,(string block,long offset)> companions)
+    IReadOnlyDictionary<string,(string block,long offset)> companions, Action<string> ensureMap)
 {
     const string Chapter = "assets/asbres/stages/originalrespos/chapter01/";
     const string Rock = "chap01_arch_under_rock_19_lod0";
@@ -22,6 +22,18 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
     static bool Proxy(string name) => name.EndsWith("_SC",StringComparison.OrdinalIgnoreCase)
         || name.EndsWith("_AO",StringComparison.OrdinalIgnoreCase)
         || name.EndsWith("_AODecal",StringComparison.OrdinalIgnoreCase);
+
+    // Imported GameObjects expose the components, but not m_IsActive.
+    // Verify the serialized layout (component PPtrs, layer, aligned name,
+    // tag and bool) before reading the final byte.
+    internal static bool Active(GameObject go)
+    {
+        var bytes = go.GetRawData();
+        int name = 8+12*go.m_Components.Count();
+        if (name+4 > bytes.Length) return true;
+        int end = (name+4+BitConverter.ToInt32(bytes,name)+3)&~3;
+        return end+3 != bytes.Length || bytes[^1] != 0;
+    }
 
     public Result Resolve(string stem, LayoutAssembler.Placement[] placements)
     {
@@ -56,7 +68,16 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
         var refs = prefabFile.m_Externals;
         var recovered = new Dictionary<int,string>();
         var omittedEffects = new HashSet<string>();
+        var inactiveEffects = new HashSet<string>();
         var extendedSlots = new HashSet<string>();
+        // These FX are external renderers in the prefab, with dependencies
+        // outside the chapter. Resolve their CABs before classifying omissions.
+        if (prefabFile.Objects.OfType<GameObject>().Any(g => g.m_MeshFilter != null &&
+            Regex.IsMatch(g.m_Name,"^(water_|wave)",RegexOptions.IgnoreCase)))
+        {
+            ensureMap("assets/asbres/effects/eff_model/common/sphere/");
+            ensureMap("assets/asbres/effects/eff_material/trail/");
+        }
         foreach (var filter in prefabFile.Objects.OfType<MeshFilter>())
         {
             if (filter.m_GameObject.TryGet(out var owner) && Proxy(owner.m_Name)) continue;
@@ -100,6 +121,11 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
         bool rockFallback = stem == Rock && source == "bounds";
         void Visit(GameObject go, string node)
         {
+            if (Regex.IsMatch(go.m_Name,"^(water_|wave)",RegexOptions.IgnoreCase) && !Active(go))
+            {
+                if (go.m_MeshRenderer != null) inactiveEffects.Add(node);
+                return;
+            }
             if (go.m_MeshRenderer != null) rendererPaths[go.m_MeshRenderer.m_PathID] = node;
             foreach (var p in go.m_Components)
             {
@@ -163,7 +189,7 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
             throw new InvalidDataException("Incomplete renderer group");
         foreach (var m in conv.MeshList)
         {
-            if (!slotsByPath.TryGetValue(m.Path, out var slots) || slots.Length == 0 || slots.Length > m.SubmeshList.Count)
+            if (!slotsByPath.TryGetValue(m.Path, out var slots) || slots.Length == 0 || m.SubmeshList.Count == 0)
                 throw new InvalidDataException("Slot mismatch at " + m.Path);
             if (slots.Length < m.SubmeshList.Count) extendedSlots.Add(m.Path);
             for (int i=0; i<m.SubmeshList.Count; i++) m.SubmeshList[i].Material = slots[Math.Min(i,slots.Length-1)];
@@ -174,8 +200,9 @@ public sealed class PrefabResolver(SrdIndex index, BundleLoader loader, Func<str
         conv.RootFrame.LocalScale = Vector3.One;
         // Retain the existing single-renderer evidence fields for mine boxes.
         var single = renderers.Count == 1 ? renderers[0] : null;
-        var result = new Result(path, source, Serializers.SerializeModel(conv), materials, single?.slots,
-            new { requested, resolved = path, source, fromBundle, maxBoundsError = error, omittedEffects, extendedSlots,
+        var bytes = Serializers.SerializeModel(conv, placements.Any(p => !string.IsNullOrEmpty(p.terrainTexPath)), slotsByPath);
+        var result = new Result(path, source, bytes, materials, single?.slots,
+            new { requested, resolved = path, source, fromBundle, maxBoundsError = error, omittedEffects, inactiveEffects, extendedSlots,
                 prefab = path, node = single?.node, meshPathId = single?.meshPathId, slots = single?.slots,
                 materialSource = rockFallback ? "family" : "renderer", renderers });
         foreach (var control in controls)

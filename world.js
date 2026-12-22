@@ -1,4 +1,5 @@
 import {placeGates,landingFor} from './chapter.js'
+import {isOutdoor} from './stage-effects.js'
 import * as T from 'three'
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
 import {FBXLoader} from 'three/addons/loaders/FBXLoader.js'
@@ -286,7 +287,7 @@ export async function loadWorld(scene,warn,report,renderer){
       // Profiles are independent of whether this manifest requires a layout.
       stage:!!config.lighting?.profiles?.length,
       large:config.large,
-      arena:config.sceneId==='m305',
+      outdoor:config.lighting?.profiles?.some(isOutdoor),
       lift:srd.layoutInfo?.lift,
       entryPitch,
       profiles:config.lighting?.profiles,

@@ -32,6 +32,47 @@ public sealed class BundleLoader
         throw new FileNotFoundException("block not found: " + hash);
     }
 
+    // Cubemap (Unity class 89) isn't in the Texture2D index. IBL and HLOD
+    // bundles share blocks. Check both identifiers before reading any faces.
+    public Dictionary<(string,long),object> ReflectionCubes(SrdIndex index, IEnumerable<string> chapters,
+        IEnumerable<(string cab,long id)> requests, Func<byte[],string> store)
+    {
+        var missing = requests.ToHashSet();
+        var result = new Dictionary<(string,long),object>();
+        if (missing.Count == 0) return result;
+        var blocks = chapters.Append("common").Distinct()
+            .SelectMany(ch => new[]{"ibl/","iri_hlod/"}.SelectMany(dir => index.Prefix(LayoutPipeline.Dependencies(ch)+dir)))
+            .Select(e => e.block).Distinct();
+        foreach (var block in blocks)
+        {
+            var am = new AssetsManager { Game = _game, Silent = true };
+            try
+            {
+                am.LoadFiles(new[] { ResolveBlock(block) },false);
+                foreach (var file in am.assetsFileList)
+                foreach (var record in file.m_Objects)
+                {
+                    var key = (file.fileName,record.m_PathID);
+                    if (record.classID != 89 || !missing.Contains(key)) continue;
+                    var texture = new Texture2D(new ObjectReader(file.reader,file,record,_game));
+                    if (texture.m_TextureFormat != TextureFormat.BC6H || texture.m_Width != texture.m_Height) continue;
+                    var bytes = Serializers.SerializeTexture(texture,6);
+                    result[key] = new { type = "cubemap", url = "/srd/blob/"+store(bytes), name = texture.m_Name,
+                        property = "_ReflectionCube", cab = file.fileName, pathId = record.m_PathID.ToString() };
+                    missing.Remove(key);
+                }
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException)
+            {
+                // Optional probes can be absent from an installation. Keep
+                // the renderer's own fallback colour and report missing refs.
+            }
+            finally { am.Clear(); }
+            if (missing.Count == 0) break;
+        }
+        return result;
+    }
+
     // An object map omits prefabs with no exported component types. Use the
     // indexed neighbours to locate their blocks, then read Unity's actual
     // container keys. Offsets are valid only for the block that supplied them.

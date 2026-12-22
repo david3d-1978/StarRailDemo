@@ -53,13 +53,13 @@
 
 - 5190 的 `/api/scene?scene=museum` 并行读取两个清单。布局实例保持原值，材质统一在顶层 `materials` 查找，重名时优先采用布局版本。模型和纹理仍通过 `/srd/blob/<hash>` 读取。场景 ID 优先取 URL，其次取本机配置。
 - 当前博物馆的设计坐标与已转换的静态结构、碰撞网格在 X 轴上互为镜像。网页端对博物馆实例的 X 和绕 Y 轴角度取反，保留出生点及网格顶点。若以后服务端统一了坐标，需要同步移除此转换。
-- 博物馆布局使用通用 v13 缓存与原始 prefab 绑定。单渲染器优先读取 `mats`，多渲染器读取网格 blob 内各子网格的材质名。可在 `bindingEvidence[资产名].renderers` 逐项对照原始节点、网格及材质顺序。见[博物馆资产核查](MUSEUM.md)。
+- 博物馆布局使用通用 v17 缓存与原始 prefab 绑定。单渲染器优先读取 `mats`，多渲染器读取网格 blob 内各子网格的材质名。可在 `bindingEvidence[资产名].renderers` 逐项对照原始节点、网格及材质顺序。见[博物馆资产核查](MUSEUM.md)。
 - 服务模式使用 `lighting` 中的环境配置，不加载旧版 `exhibitArt` 投影画作。
 - `projections[资产名][渲染节点路径]` 保存投影控制器，字段包括 `images`、`maleReplacements`、`imageSetNum`、`switchSpeed`、`curve`、`switchEvent` 和可选的 `beam`。图像引用按资源文件和 PathID 核对，图片经 `/srd/blob/` 提供。胶片遮罩保留在渲染器材质的 `map` 中。控制器解析失败时查看 `stats.projectionErrors`。
 
 ## m305 布局与夜间渲染
 
-- 布局缓存使用 `manifest_layout_m305_v13_<签名>.json`，保留旧文件。材质贴图引用增加了 `name`、`property`、`scale` 和 `offset`。CAB 映射缓存按规范化前缀生成稳定的文件名，服务重启后可复用。
+- 布局缓存使用 `manifest_layout_m305_v17_<签名>.json`，保留旧文件。材质贴图引用增加了 `name`、`property`、`scale` 和 `offset`。CAB 映射缓存按规范化前缀生成稳定的文件名，服务重启后可复用。
 - `/srd/layout/m305` 的 `lift` 单独记录升降台的 `mesh`、`mat`、`container` 和停靠结构名称 `landing`。前端从静态实例中找出两个停靠点，只移动 Lift_03_c。新增的 `bindingEvidence` 字典记录从原 prefab 核实的材质槽，`meshPathId` 以字符串保存以避免丢失 64 位精度。核对方法见 [M305.md](M305.md)。
 - 解析时过滤雪层、遮蔽代理和图案遮罩，避免它们覆盖基础贴图。优先使用每个 prefab 子节点上的原始材质顺序。网页端按图集 UV 处理合并模型，石铺地面优先使用逐槽材质。铁网和灯具的 Special 贴图分别提供 Alpha 镂空和 R 通道发光。
 - m305 同样将实例 X 坐标和绕 Y、Z 的角度取反，按 YXZ 顺序应用旋转。网页服务附加探索模式的夜间 V2 配置。前端不会使用展厅的反射平面或展柜灯光。
@@ -86,7 +86,7 @@
 - RuntimeFloor 的 StartGroupIndex 是 GroupInstanceList 的零基下标。StartAnchorID 指向组内的 AnchorList。场景切换按 group 和 entity 找到 PropList 中的门，读取 EnterMapEntranceID 并在 MapEntrance 取目的楼层和出生组。对话门从 NPCList 跟到对应的 EnterMapByCondition。明确指定的 StartGroupID 和 StartAnchorID 优先于默认值。
 - 门使用实体坐标、绕竖轴旋转后的 Trigger.Offset 与半径或盒体。转换至渲染坐标时镜像 X 和朝向，随后以碰撞网格校正。URL 中 from 记录来处，via 是真实 EntranceID，goal 是后续目的地。多扇门通往同一场景时，地图可用最近的门，现场使用实际触发的门。探索记录保存在浏览器。
 - 楼层索引确认 10102004 为搏击俱乐部，20121001 为大矿区，20122001 为铆钉镇，20136001 为旧武器试验场。行政区 ↔ 磐岩镇通过列车与 NPC 切换。磐岩镇可直接进矿区，或经铆钉镇去试验场。三条宾馆间接连接按门的实际目的地逐段走。城市战场没有探索入口，只能从地图预览。
-- 原有 data/layout/&lt;id&gt;/blocks 优先。其余场景按 scenes.json 的 stage 查找 data/tbg-sparse/Stages/Outputs/Chapter01/Stages/&lt;stage&gt;_StageData/Blocks。通用布局缓存为 v13。
+- 原有 data/layout/&lt;id&gt;/blocks 优先。其余场景按 scenes.json 的 stage 查找 data/tbg-sparse/Stages/Outputs/Chapter01/Stages/&lt;stage&gt;_StageData/Blocks。通用布局缓存为 v17。
 - 运行 <code>node test-chapter.mjs --graph</code> 核对楼层、引用表与连通性。启动两项服务后运行 <code>node test-chapter.mjs</code> 验证网页、按键及切换。另运行 <code>node test-chapter.mjs --paths</code> 测试可走路径、车站和磐岩镇楼梯。运行 <code>node test-chapter.mjs --train</code> 从广场初始位置用键盘走到列车并往返。截图保存在 data/checks 下。
 
 ## 通用场景接入
@@ -98,12 +98,21 @@
 
 ### 核查方法
 
-- `GET /srd/layout/<id>` 的 layoutSource 为 blocks 或 module。v13 布局缓存签名包含场景配置、StageData、分块文件名和内容。布局更新后自动生成新清单，旧缓存仍保留。
+- `GET /srd/layout/<id>` 的 layoutSource 为 blocks 或 module。v17 布局缓存签名包含场景配置、StageData、分块文件名和内容。布局更新后自动生成新清单，旧缓存仍保留。
+- `environmentLights` 来自分块的 EnvironmentDataInfoList。当前解析 552 字节的 Unity Light 记录，按父子层级和分块姿态输出 Unity 坐标，前端统一镜像 X。由 V2 的 `InDoor=false` 选择室外管线，按环境文件的昼夜时段匹配光源网格。命中时关闭模型估算的灯池，未命中时保留灯池回退。`EmissionWeight` 控制发光材质混合，场景大小和雪地开关不参与管线选择。
+- `bindingEvidence[stem].inactiveEffects` 区分原始关闭的水特效和 `omittedEffects` 中未解析的引用。一个子网格使用多个材质时，SRD 允许后续绘制共用相同索引区间。顶点色存为 `attrs.color` 的 unorm8x4。部分 UVMove 材质只使用遮罩和扰动图，按设计没有基础颜色图。
+- `terrainMasks[stem]` 记录由 StageData 的 `TerrainTexPath` 解析出的纹理。仅当同一资产所有实例指定相同路径时共享，源网格有第二组 UV 时在 SRD 的 `attrs.uv1` 中导出。材质的 `terrainMap` 和 `terrainNormal` 分别保存覆盖层颜色与法线，不覆盖 `map`、`normal`。
+- 网关从 V2 配置读取 `textures.WispTex`。路径映射到 `GET /srd/sky/<file>`，服务只读取索引中 Skybox 目录下对应的 TGA 或 PNG 资源。单通道 Alpha8 纹理以 SRD 的 `alpha8` 格式传输，客户端从红通道采样。
+- 运行 `node test-square.mjs` 核对建筑材质、玻璃可见性、积雪遮罩、UV、天空、阴影、喷泉及昼夜切换。测试截图保存在 `data/checks/square-*.png`。测试页为两个广角机位使用 58° 视场角，正常游玩保持原有镜头设置。
 - 先查看 stats.placements、skipped、convertErrors、bindingErrors 和 resolvedPrefabs。按 bindingEvidence 查每个渲染节点的原始槽位和资源来源。共同目录下的投影材质按真实容器路径识别，避免同名投影子网格覆盖主体。独立 AO 贴花与纯投影网格不当作实体绘制。
 - stats.missingMaps 仅列出没有基础颜色图的材质。当前客房窗及透明玻璃只有反射立方图引用，客户端采用透明材质和当前场景的环境反射近似。
 - `node test-interiors.mjs` 核对四份实际布局、每个节点的贴图请求、V2 照明、出生、键盘移动、复位及区域切换。坐标方向检查包括走廊的 270° 碰撞根变换。`node test-srd-scenes.mjs`、`node test-lift.mjs` 和 `node test-lift.mjs --call` 用于回归原有场景。
 
 ### 大场景材质与渲染
+
+- 室外布局共用 `stageLighting`。天空、雾、光源、曝光和阴影读取 V2 参数。有无天空渐变只影响天空合成。场景物件数量只用于选择批处理、可见性和碰撞优化。竞技场的原始渲染对照开关仍可用于比较夜间效果。
+- 材质的 `reflectioncube` 指向带 `faces=6` 的 BC6H 纹理，按面保存完整 mip 链。SrData 在同章节与公共 IBL、HLOD 资源包中验证 CAB 和 PathID。查不到引用时将材质名列入 `stats.missingReflections`，前端可用材质回退色和场景雾色近似反射。
+- 反射窗格使用 `_AlphaScale` 调整遮罩，再应用 `_AlphaClipThr`。透射玻璃保留 Special 的部分透明度，普通镂空材质保持阈值裁切。远景贴片按 `_ScenesDistanceType` 保留到相机裁面。
 
 - `m201` 和 `undercity` 使用探索区域的 Day 和 Night 两份 V2 配置，排除 BAT。网页清单通过 lighting.profiles 提供可选环境。默认白天，URL 参数 `time=night` 可切换初始环境。
 - `assets[stem].shadowOnly` 标记只参与投影的资源。`stats.shadowOnly` 与 resolvedPrefabs、colliderReferences 分开计数。BC4 单通道贴图的格式标识为 `bc4`，前端兼容旧缓存中的 `raw:26`。

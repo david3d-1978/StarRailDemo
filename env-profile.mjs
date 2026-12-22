@@ -34,16 +34,18 @@ export function parseProfile(data){
     }
     return fields
   }
-  const f=values('floatPropertyDatas','SceneLightIntensity MainLightIntensity AmbientIntensity FogNear FogFar FogDensity HeightFogBaseHeight HeightFogRange HeightFogDensity HeightFogFogNear HeightFogFogFar Exposure DiffuseScale SpecScale GlobalReflectionCubeIntensity RefProbeBlendWeight SSRIntensity SSRProbeAdd SSRRoughnessBias ShadowStrength LevelShadow LevelMid LevelHighLight EmissionWeight',v=>Number.isFinite(v)?v:null)
-  const v=values('Vector4PropertyDatas','SceneLightColor SceneLightDir MainLightColor MainLightDir FogColor HeightFogColor LevelShadowColor LevelHighLightColor',xyz)
-  const b=values('boolPropertyDatas','ENABLE_FOG EnableMainLightShadow LEVEL_ADJUST_ON InDoor',v=>typeof v==='boolean'?v:null)
+  const f=values('floatPropertyDatas','SceneLightIntensity MainLightIntensity AmbientIntensity FogNear FogFar FogDensity HeightFogBaseHeight HeightFogRange HeightFogDensity HeightFogFogNear HeightFogFogFar Exposure DiffuseScale SpecScale GlobalReflectionCubeIntensity RefProbeBlendWeight SSRIntensity SSRProbeAdd SSRRoughnessBias ShadowStrength LevelShadow LevelMid LevelHighLight EmissionWeight VSM_CSMShadowDistance AsExposure AsMieAnisotropyFactor WispOpacity WispCoverage',v=>Number.isFinite(v)?v:null)
+  const v=values('Vector4PropertyDatas','SceneLightColor SceneLightDir MainLightColor MainLightDir FogColor HeightFogColor LevelShadowColor LevelHighLightColor ShadowColor SnowSSSColor',xyz)
+  const b=values('boolPropertyDatas','ENABLE_FOG EnableMainLightShadow LEVEL_ADJUST_ON InDoor TerrainUseGlintSnow',v=>typeof v==='boolean'?v:null)
   const g=values('gradientPropertyDatas','AmbientColor FogColor HeightFogColor GradientColor',gradient)
   if(!v.MainLightDir||!v.SceneLightDir||!v.MainLightColor||!v.SceneLightColor||!g.AmbientColor||
     f.AmbientIntensity==null||f.MainLightIntensity==null||f.SceneLightIntensity==null||
     f.FogDensity==null||!(f.FogFar>f.FogNear)||(!v.FogColor&&!g.FogColor)){
     throw Error('V2 缺少场景光、环境渐变或雾参数')
   }
-  return {f,v,b,g}
+  const textures=values('texturePropertyDatas','WispTex',path=>
+    typeof path==='string'&&/^skybox\/[a-z0-9_-]+\.(?:tga|png)$/i.test(path)?'/srd/'+path.toLowerCase().replace('skybox/','sky/'):null)
+  return {f,v,b,g,textures}
 }
 
 export async function environmentProfiles(root,sceneId='museum',moduleName,labelName){

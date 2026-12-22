@@ -12,6 +12,12 @@ internal static class FullMapLookup
     public record Hit(string container, string block, long offset);
 
     public static Hit FindMesh(string map, long id, string cab, BundleLoader loader)
+        => Find(map,id,cab,loader,43);
+
+    public static Hit FindTexture(string map, long id, string cab, BundleLoader loader)
+        => Find(map,id,cab,loader,28);
+
+    static Hit Find(string map, long id, string cab, BundleLoader loader, int classId)
     {
         if (id == 0 || cab.Length != 32 || !File.Exists(map)) return null;
         Span<byte> needle = stackalloc byte[8];
@@ -33,13 +39,17 @@ internal static class FullMapLookup
                 pos += i+1;
                 int start = Math.Max(0,pos-window);
                 int end = Math.Min(chunk.Length,pos+window);
-                var hit = Decode(buffer, start, pos, end, id);
+                var hit = Decode(buffer, start, pos, end, id,classId);
                 if (hit == null) continue;
                 try
                 {
                     var am = loader.Load(new[] { (hit.block,hit.offset) });
-                    if (am.assetsFileList.Any(f => f.fileName.Equals("CAB-"+cab,StringComparison.OrdinalIgnoreCase)
-                        && f.Objects.OfType<AnimeStudio.Mesh>().Any(m => m.m_PathID == id))) return hit;
+                    try
+                    {
+                        if (am.assetsFileList.Any(f => f.fileName.Equals("CAB-"+cab,StringComparison.OrdinalIgnoreCase)
+                            && f.Objects.Any(m => (int)m.type == classId && m.m_PathID == id))) return hit;
+                    }
+                    finally { am.Clear(); }
                 }
                 catch (Exception) { /* An older packed block may no longer be installed. */ }
             }
@@ -49,7 +59,7 @@ internal static class FullMapLookup
         }
     }
 
-    static Hit Decode(byte[] buffer, int start, int pos, int end, long id)
+    static Hit Decode(byte[] buffer, int start, int pos, int end, long id, int classId)
     {
         for (var i=pos-1; i>=start; i--)
         {
@@ -61,10 +71,10 @@ internal static class FullMapLookup
                 r.Skip(); // object name
                 var container = r.ReadString();
                 if (container == null || !container.StartsWith("assets/asbres/") ||
-                    !(container.EndsWith(".fbx") || container.EndsWith(".asset"))) continue;
+                    (classId == 43 && !(container.EndsWith(".fbx") || container.EndsWith(".asset")))) continue;
                 var block = Path.GetFileNameWithoutExtension(r.ReadString()?.Replace('\\','/'));
                 if (block == null || !Regex.IsMatch(block, "^[0-9a-f]{32}$") || r.ReadInt64() != id) continue;
-                if (r.ReadInt32() != 43) continue; // Unity Mesh
+                if (r.ReadInt32() != classId) continue;
                 r.Skip(); // asset hash
                 var offset = r.ReadInt64();
                 if (offset >= 0) return new Hit(container,block,offset);

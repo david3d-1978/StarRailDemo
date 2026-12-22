@@ -64,6 +64,25 @@ app.MapGet("/srd/blob/{hash}", (string hash) =>
     return Results.Bytes(data, "application/octet-stream");
 });
 
+// The V2 profile names sky textures directly, outside stage dependencies.
+// Only indexed files in this single bundle folder can be requested.
+app.MapGet("/srd/sky/{file}", (string file) =>
+{
+    if (!System.Text.RegularExpressions.Regex.IsMatch(file, @"^[a-z0-9_-]+\.(tga|png)$"))
+        return Results.BadRequest();
+    if (!index.TryGet("assets/asbres/skybox/" + file, out var block, out var offset)) return Results.NotFound();
+    var manager = loader.Load(new[] { (block,offset) });
+    try
+    {
+        var name = Path.GetFileNameWithoutExtension(file);
+        var texture = manager.assetsFileList.SelectMany(f => f.Objects).OfType<Texture2D>()
+            .FirstOrDefault(t => string.Equals(t.m_Name,name,StringComparison.OrdinalIgnoreCase));
+        if (texture == null) return Results.NotFound();
+        return Results.Bytes(Serializers.SerializeTexture(texture), "application/octet-stream");
+    }
+    finally { manager.Clear(); }
+});
+
 // CAB hash -> container path reverse map: material containers report their archive
 // identity (CAB-xxx) once loaded, which is the key externals use to reference them.
 // Built lazily per path-prefix, cached on disk so the scan cost is one-time.
@@ -842,7 +861,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
     var blocks = catalog.Blocks(id);
     if (def == null) return Results.NotFound();
     var stageFile = catalog.StageFile(id);
-    var version = "_v13_" + SceneCatalog.Revision(def,blocks,stageFile);
+    var version = "_v17_" + SceneCatalog.Revision(def,blocks,stageFile);
     var cacheFile = Path.Combine(cacheDir, "manifest_layout_" + id + version + ".json");
     if (File.Exists(cacheFile))
         return Results.Text(File.ReadAllText(cacheFile), "application/json");
@@ -955,6 +974,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
         // material assembly: stem-match material containers per unique asset, then
         // load their texture containers so serialization embeds real texture blobs.
         var texDir = LayoutPipeline.Dependencies(chapter) + "texture/";
+        var terrainMasks = new Dictionary<string,object>();
         var allMats = index.Prefix(matDir).Select(e => e.container).ToList();
         string CoreOf(string stem)
         {
@@ -1152,6 +1172,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
         foreach (var mc in neededMatContainers)
             foreach (var e in index.Prefix(mc)) matBundles.Add((e.block, e.offset));
         var layMats = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        var missingReflections = new HashSet<string>();
         var texNamesNeeded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (matBundles.Count > 0)
         {
@@ -1178,6 +1199,27 @@ app.MapGet("/srd/layout/{id}", (string id) =>
             }
             var preAm = sceneAssembler.LoadShared(matBundles);
             var texNeeded = new HashSet<(string block, long offset)>();
+            // Effect textures live in shared bundles. Some older PPtrs have no
+            // live index entry, so check the exact CAB and PathID in the full map.
+            var checkedEffects = new HashSet<(string,long)>();
+            foreach (var mat in preAm.assetsFileList.SelectMany(f => f.Objects).OfType<Material>())
+            {
+                if (!mat.m_SavedProperties.m_Colors.Any(k => k.Key == "_MainSpeed")) continue;
+                EnsureCabMap("assets/asbres/effects/eff_texture/special/noise/");
+                EnsureCabMap("assets/asbres/effects/eff_texture/special/distortion/");
+                foreach (var te in mat.m_SavedProperties.m_TexEnvs)
+                {
+                    var t = te.Value.m_Texture;
+                    if (t.m_FileID <= 0 || t.m_PathID == 0) continue;
+                    var ext = mat.assetsFile.m_Externals[t.m_FileID-1];
+                    var cab = System.Text.RegularExpressions.Regex.Match(ext.pathName, @"CAB-([0-9a-f]{32})").Groups[1].Value;
+                    if (!checkedEffects.Add((cab,t.m_PathID))) continue;
+                    var key = CabLookup(cab);
+                    if (key != null && index.TryGet(key,out var block,out var offset)) texNeeded.Add((block,offset));
+                    else if (FullMapLookup.FindTexture(fullMap,t.m_PathID,cab,loader) is {} hit)
+                        texNeeded.Add((hit.block,hit.offset));
+                }
+            }
             foreach (var mf in preAm.assetsFileList)
             {
                 if (mf.m_Externals == null) continue;
@@ -1192,6 +1234,16 @@ app.MapGet("/srd/layout/{id}", (string id) =>
             }
             var matShared = sceneAssembler.LoadShared(matBundles.Concat(texNeeded).Distinct().ToList());
             var matObjs = matShared.assetsFileList.SelectMany(f => f.Objects).OfType<Material>().ToList();
+            var reflectionRefs = new Dictionary<Material,(string cab,long id)>();
+            foreach (var m in matObjs)
+            foreach (var te in m.m_SavedProperties.m_TexEnvs)
+            {
+                var ptr = te.Value.m_Texture;
+                if (te.Key != "_ReflectionCube" || ptr.m_PathID == 0 || ptr.m_FileID <= 0) continue;
+                var cab = Path.GetFileName(m.assetsFile.m_Externals[ptr.m_FileID-1].pathName);
+                reflectionRefs[m] = (cab,ptr.m_PathID);
+            }
+            var reflections = loader.ReflectionCubes(index,pipeline.chapters,reflectionRefs.Values,StoreBlob);
             // texture names referenced: read raw texture refs by name from texenvs where resolvable by name
             foreach (var m in matObjs)
                 foreach (var te in m.m_SavedProperties.m_TexEnvs)
@@ -1199,6 +1251,14 @@ app.MapGet("/srd/layout/{id}", (string id) =>
             // texture containers matched by material stem: <mcore>_pack* textures share the family stem
             var texBundles = new List<(string block, long offset)>();
             var texWanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // A template may only share a mask if all its placements agree.
+            var maskPaths = placements.GroupBy(p => p.stem)
+                .Where(g => assetsOut.ContainsKey(g.Key) && !string.IsNullOrWhiteSpace(g.First().terrainTexPath)
+                    && g.All(p => p.terrainTexPath == g.First().terrainTexPath))
+                .ToDictionary(g => g.Key, g => "assets/asbres/" + g.First().terrainTexPath.Replace('\\','/').ToLowerInvariant());
+            foreach (var path in maskPaths.Values.Distinct())
+                foreach (var te in index.Prefix(path))
+                    if (te.container == path || Path.ChangeExtension(te.container,null) == path) texWanted.Add(te.container);
             foreach (var mc in neededMatContainers)
             {
                 var mstem = Path.GetFileNameWithoutExtension(mc).ToLowerInvariant();
@@ -1228,17 +1288,30 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                 texBlobCache[name] = h;
                 return h;
             }
+            foreach (var (stem,path) in maskPaths)
+            {
+                var name = Path.GetFileNameWithoutExtension(path);
+                if (TexBlob(name) is string hash)
+                    terrainMasks[stem] = new { url = "/srd/blob/" + hash, type = "texture", name };
+            }
             foreach (var m in matObjs)
             {
                 var entry = new Dictionary<string, object>();
                 var priority = new Dictionary<string, int>();
+                if (reflectionRefs.TryGetValue(m,out var reference))
+                {
+                    if (reflections.TryGetValue(reference,out var cube)) entry["reflectioncube"] = cube;
+                    else missingReflections.Add(m.m_Name);
+                }
                 foreach (var te in m.m_SavedProperties.m_TexEnvs)
                 {
+                    if (te.Key == "_ReflectionCube") continue;
                     // texture object refs usually don't resolve cross-bundle here; match by env key heuristics
                     string? tname = null;
                     if (te.Value.m_Texture.TryGet<Texture2D>(out var tref)) tname = tref.m_Name;
                     else
                     {
+                        if (te.Key.StartsWith("_Terrain", StringComparison.OrdinalIgnoreCase)) continue;
                         // fallback: guess texture name from material family + env key suffix
                         var mstem = m.m_Name.ToLowerInvariant();
                         var mcore = mstem.StartsWith("m_") ? mstem[2..] : mstem;
@@ -1249,7 +1322,9 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                     var h = TexBlob(tname);
                     if (h == null) continue;
                     var key2 = te.Key.ToLowerInvariant();
-                    var slot = key2.Contains("albedo") || key2 is "_maintex" or "_basemap" ? "map"
+                    var slot = key2 == "_terrainpackalbedometallic" ? "terrainMap"
+                        : key2 == "_terrainpacknormalsmoothness" ? "terrainNormal"
+                        : key2.Contains("albedo") || key2 is "_maintex" or "_basemap" ? "map"
                         : key2.Contains("normal") ? "normal" : key2.TrimStart('_');
                     // Preserve the primary PBR pair even if snow/detail is serialized last.
                     var overlay = key2.Contains("snow") || key2.Contains("detail") ||
@@ -1315,6 +1390,8 @@ app.MapGet("/srd/layout/{id}", (string id) =>
             instances,
             lift,
             bindingEvidence,
+            terrainMasks,
+            environmentLights = StageLights.Load(index,loader,blocks,stageFile),
             projections,
             preload = preload.Distinct().ToArray(),
             stats = new
@@ -1326,7 +1403,7 @@ app.MapGet("/srd/layout/{id}", (string id) =>
                 shadowOnly = pipeline.shadowOnly.Count, distantModels = pipeline.distant.Count,
                 missingMaps = layMats.Where(m => m.Value is Dictionary<string,object> entry && !entry.ContainsKey("map"))
                     .Select(m=>m.Key).ToArray(),
-                unresolvedReasons, bindingErrors, projectionErrors,
+                unresolvedReasons, bindingErrors, projectionErrors, missingReflections,
                 unresolved = unresolved.Count,
                 convertErrors = convErrors.Count,
                 skipped,

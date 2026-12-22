@@ -5,6 +5,7 @@ import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js'
 import {bakeCollision} from './collision.js'
 import {arenaLift} from './arena-lift.js'
 import {projectionMaterial,bindProjectionVolumes} from './projection.js'
+import {flowMaterial,lightGrid,applyStageLights,isOutdoor,stagePhase} from './stage-effects.js'
 
 // Scene loading for data-service manifests (type 'scene').
 // Streamed parts and layout instances use the same service PBR materials.
@@ -31,6 +32,67 @@ const slotOf=name=>{
   if(n.includes('advertise')||n.includes('sign'))return 'sign'
   if(n.includes('floor'))return 'stone'
   return 'trim'
+}
+
+// Painted coverage is packed in the second UV atlas. Sloped surfaces
+// without that atlas use the material's own tiled snow noise and slope.
+function snowLayer(shader,layer){
+  const {mask,albedo,normal,st,coverage}=layer
+  Object.assign(shader.uniforms,{
+    snowMask:{value:mask},snowAlbedo:{value:albedo},snowNormal:{value:normal},
+    snowST:{value:st},snowSlope:{value:coverage},heightBias:{value:layer.bias}
+  })
+  if(layer.painted){
+    shader.defines.USE_UV1=1
+    shader.defines.PAINTED_SNOW=1
+    shader.uniforms.tileST={value:layer.tiling}
+    shader.vertexShader='varying vec2 snowAtlas;uniform vec4 tileST;\n'+shader.vertexShader.replace('#include <uv_vertex>',`
+      #include <uv_vertex>
+      snowAtlas=uv1;
+      vMapUv=vMapUv*tileST.xy+tileST.zw;
+      #ifdef USE_NORMALMAP
+        vNormalMapUv=vNormalMapUv*tileST.xy+tileST.zw;
+      #endif
+    `)
+  }
+  shader.fragmentShader=`
+    uniform sampler2D snowMask,snowAlbedo,snowNormal;
+    uniform vec4 snowST;
+    uniform vec2 snowSlope;
+    uniform vec3 snowTint;
+    uniform float heightBias;
+    #ifdef PAINTED_SNOW
+      varying vec2 snowAtlas;
+    #endif
+  `+shader.fragmentShader.replace('#include <normal_fragment_maps>',`
+    #include <normal_fragment_maps>
+    vec2 snowUV=vMapUv*snowST.xy+snowST.zw;
+    vec4 powder=texture2D(snowNormal,snowUV);
+    float slope=transformDirectionByInverseViewMatrix(nonPerturbedNormal,viewMatrix).y;
+    #ifdef PAINTED_SNOW
+      float amount=texture2D(snowMask,snowAtlas).r;
+      #ifdef ARENA_MASK
+        // The packed green channel describes recesses between stones.
+        float recess=mask.g;
+        amount+=amount*(recess*.72-.42-heightBias*.68);
+        diffuseColor.rgb*=.82+.32*recess;
+      #endif
+      float cover=smoothstep(.43,.85,amount)*smoothstep(.15,.65,slope);
+    #else
+      float grain=texture2D(snowMask,snowUV).r;
+      float amount=grain*pow(max(0.,slope),clamp(snowSlope.x*.25,.45,1.));
+      // A low coverage threshold is also used with much darker noise maps.
+      float threshold=mix(.105,.34,smoothstep(.02,.17,snowSlope.y))+snowSlope.y*.42;
+      float cover=smoothstep(threshold,threshold+.14,amount);
+    #endif
+    vec4 snow=texture2D(snowAlbedo,snowUV);
+    diffuseColor.rgb=mix(diffuseColor.rgb,snow.rgb*snowTint,cover);
+    roughnessFactor=mix(roughnessFactor,1.-powder.a,cover);
+    metalnessFactor=mix(metalnessFactor,snow.a,cover);
+    #ifdef USE_NORMALMAP_TANGENTSPACE
+      normal=normalize(mix(normal,tbn*(powder.xyz*2.-1.),cover));
+    #endif
+  `)
 }
 
 // SRD keeps metalness in albedo A and polish in normal A. The Special
@@ -60,19 +122,25 @@ function sceneMaterial(name,data,def,map,normal,special,room){
     m.polygonOffsetUnits=-1
   }
   const emission=new T.Color().fromArray(co._EmissionColorNight||co._EmissionColor||co._Emission||[1,.78,.48])
+  const daylight=new T.Color(0)
+  if(co._EmissionColor&&fl._EmissionIntensity>0&&fl._EmissionMode)
+    daylight.fromArray(co._EmissionColor).convertSRGBToLinear().multiplyScalar(fl._EmissionIntensity*.45)
   // Foliage cards declare a clip threshold without the usual alpha-test flag.
   const cut=fl._AlphaTest_On||/ironnet|wirerack|poster/i.test(name)||
     (fl._AlphaClipThr>0&&/_pl_|_flower$/i.test(name))
   if(/glass/i.test(name)){
     m.transparent=true;m.opacity=.23;m.depthWrite=false
   }
-  const rack=/bds_wirerack_11/i.test(name)
-  m.customProgramCacheKey=()=>'stage-pbr-'+Boolean(special)+'-'+rack+'-'+emissive+'-'+data.ssr
+  const reflective=fl._RefractionMode===1&&!!co._ReflectionFallBackColor
+  const transmission=fl._RefractionMode===2&&fl._RenderingMode===2
+  m.customProgramCacheKey=()=>['stage-pbr',!!special,reflective,transmission,emissive,data.ssr,data.snow?.painted,
+    !!room.lightCells,!!data.cube].join('-')
   m.onBeforeCompile=shader=>{
     Object.assign(shader.uniforms,{
       arenaMask:{value:special},arenaGain:{value:new T.Vector2(data.metal,data.smoothness)},
       arenaThreshold:{value:cut?fl._AlphaClipThr??.4:0},nightWeight:room.nightWeight,
       radiance:{value:emission.clone().multiplyScalar(gain)},
+      daylight:{value:daylight},outdoor:room.outdoor,
       lampCore:{value:light ? .46 : 0},
       indoorFill:room.indoorFill,
       artGain:{value:/painting/i.test(name)?Math.min(.6,(fl._EmissionIntensity??0)*.135):0},
@@ -80,10 +148,30 @@ function sceneMaterial(name,data,def,map,normal,special,room){
     })
     if(special)shader.defines.ARENA_MASK=1
     if(emissive)shader.defines.EMISSIVE_ALBEDO=1
-    if(rack)shader.defines.RACK_BANDS=1
+    if(transmission)shader.defines.TRANSMISSIVE_PANE=1
+    if(data.cube){
+      shader.defines.REFLECTION_CUBE=1
+      shader.uniforms.probeCube={value:data.cube}
+      shader.uniforms.probeGain={value:fl._ReflectionCubeIntensity??1}
+    }
+    if(reflective){
+      shader.defines.REFLECTIVE_PANE=1
+      shader.uniforms.reflectionTint={value:new T.Color().fromArray(co._ReflectionFallBackColor)}
+      shader.uniforms.glassParams={value:new T.Vector2(fl._AlphaScale??1,fl._ReflectionCubeIntensity??1)}
+    }
     shader.fragmentShader=`
       uniform vec2 arenaGain;
-      uniform vec3 radiance;
+      uniform vec3 radiance,daylight;
+      uniform float outdoor;
+      #ifdef REFLECTION_CUBE
+        uniform samplerCube probeCube;
+        uniform float probeGain;
+      #endif
+      #ifdef REFLECTIVE_PANE
+        uniform vec3 reflectionTint;
+        uniform vec3 skyLightDir;
+        uniform vec2 glassParams;
+      #endif
       uniform sampler2D arenaMask;
       uniform float arenaThreshold,nightWeight,lampCore,indoorFill;
       uniform float artGain,emissionMode;
@@ -93,6 +181,35 @@ function sceneMaterial(name,data,def,map,normal,special,room){
         #include <shadowmask_pars_fragment>
       `)
       .replace('#include <opaque_fragment>',`
+        if(outdoor>0.){
+          // Avoid white reflections of the fallback room probe on outdoor metal.
+          vec3 spec=totalSpecular/(1.+totalSpecular*4.);
+          vec3 lit=totalDiffuse*(1.-metalnessFactor*.34)+spec*(1.-metalnessFactor*.58);
+          // Reflect the exported sky ramp on polished surfaces. This
+          // preserves the window shapes in the packed smoothness atlas.
+          vec3 R=transformDirectionByInverseViewMatrix(reflect(-normalize(vViewPosition),normal),viewMatrix);
+          float sky=.07+.93*smoothstep(.16,.58,R.y);
+          float polish=smoothstep(.38,.68,1.-roughnessFactor);
+          lit+=metalnessFactor*(vec3(.014,.022,.055)+upperMist*sky*polish*diffuseColor.rgb*.64);
+          lit+=diffuseColor.rgb*(1.-metalnessFactor)*vec3(.048,.034,.021);
+          #ifdef REFLECTION_CUBE
+            // Layout geometry mirrors Unity X. Restore it for cube lookup.
+            vec3 reflected=textureCube(probeCube,vec3(-R.x,R.y,R.z)).rgb*probeGain;
+            float grazing=1.-clamp(abs(dot(normal,normalize(vViewPosition))),0.,1.);
+            lit+=reflected*(.12+.88*pow(grazing,3.))*(.5+.5*polish);
+          #elif defined(REFLECTIVE_PANE) && defined(ARENA_MASK)
+            // Red isolates panes from the opaque frame. The reflected sky
+            // changes with view angle, using the material's probe fallback.
+            float facing=abs(dot(normal,normalize(vViewPosition)));
+            float fresnel=.04+.96*pow(1.-min(facing,1.),5.);
+            vec3 reflection=mix(lowerMist,upperMist,smoothstep(-.45,.75,R.y));
+            float glass=clamp(glassParams.y*fresnel*.18,0.,1.);
+            float viewLight=smoothstep(-.6,.85,dot(R,skyLightDir));
+            vec3 pane=reflectionTint*(.32+.21*sky)+reflection*glass*(.25+.75*viewLight)*polish;
+            lit=mix(lit,pane,mask.r);
+          #endif
+          outgoingLight=lit+totalEmissiveRadiance;
+        }
         // With no scene sun, only the movable actor casts a shadow. Modulate
         // the indirect term too, leaving the fixtures themselves luminous.
         if(indoorFill>0.){
@@ -126,18 +243,21 @@ function sceneMaterial(name,data,def,map,normal,special,room){
         float metalnessFactor=clamp(diffuseColor.a*arenaGain.x,0.,.85);
         diffuseColor.a=opacity;
         totalEmissiveRadiance+=diffuseColor.rgb*artGain*indoorFill;
-        #ifdef RACK_BANDS
-          // The rack atlas has saturated paint swatches. Tone the bands to
-          // match the brass fixtures without recolouring nearby pipework.
-          vec3 c=diffuseColor.rgb;
-          float paint=smoothstep(.28,.52,max(c.g-max(c.r,c.b),min(c.r,c.b)-c.g));
-          diffuseColor.rgb=mix(c,vec3(.48,.24,.085),paint);
-        #endif
         #ifdef ARENA_MASK
           vec4 mask=texture2D(arenaMask,vMapUv);
-          if(mask.a<arenaThreshold)discard;
+          #ifdef REFLECTIVE_PANE
+            mask.a*=glassParams.x;
+          #endif
+          #ifdef TRANSMISSIVE_PANE
+            // Display glass uses partial opacity even below the opaque cutoff.
+            if(mask.a<=0.)discard;
+            diffuseColor.a*=min(1.,mask.a);
+          #else
+            if(mask.a<arenaThreshold)discard;
+          #endif
           vec3 balance=mix(vec3(1.),vec3(1.18,.78,.43),indoorFill*step(.01,lampCore));
           totalEmissiveRadiance+=radiance*balance*mask.r*nightWeight*(diffuseColor.rgb+lampCore);
+          totalEmissiveRadiance+=daylight*mask.r*outdoor*(1.-nightWeight)*(diffuseColor.rgb+.3);
           if(emissionMode==2.)totalEmissiveRadiance+=diffuseColor.rgb*indoorFill*nightWeight;
         #endif
         #ifdef EMISSIVE_ALBEDO
@@ -154,6 +274,8 @@ function sceneMaterial(name,data,def,map,normal,special,room){
           totalEmissiveRadiance+=alb*radiance*(.30+.70*glowMask);
         #endif
       `)
+    if(data.snow)snowLayer(shader,data.snow)
+    if(room.lightCells)applyStageLights(shader)
     // The HDR pass reserves alpha for roughness on reflective, upward faces.
     if(data.ssr&&!m.transparent)shader.fragmentShader=shader.fragmentShader.replace('#include <dithering_fragment>',`
       #include <dithering_fragment>
@@ -164,20 +286,6 @@ function sceneMaterial(name,data,def,map,normal,special,room){
   return m
 }
 
-// Verified LOD atlases have UVs specific to the combined mesh. A prefab's
-// individual high-detail renderer slots can refer to a different UV layout.
-function arenaBinding(base,part,index,materials){
-  const exact=part.mat?.toLowerCase().replace(/^m_/,'')===base+'_lod'
-  const slot=part.mats?.[index]
-  const valid=n=>materials[n]?.map?.url&&!/snow|aovmat|pattem/i.test(n)&&
-    !/grd_snow|pattem/i.test(materials[n].map.name||'')
-  if(base==='chap01_grd_m305_01'&&index===0&&valid(slot))return slot
-  if(exact&&valid(part.mat))return part.mat
-  if(/walllamp/.test(base)&&valid(part.mat))return part.mat
-  if(valid(slot))return slot
-  if(valid(part.mat))return part.mat
-  return null
-}
 
 function museumScene(config){
   const id=config.sceneId??config.layout?.scene
@@ -185,7 +293,6 @@ function museumScene(config){
 }
 
 export function createSrdSceneLoader(config,warn,scene){
-  const arena=config.sceneId==='m305'||config.layout?.scene==='m305'
   const texCache=new Map()
   async function tex(ref,srgb){
     if(!ref?.url)return null
@@ -193,6 +300,7 @@ export function createSrdSceneLoader(config,warn,scene){
     if(!texCache.has(key))texCache.set(key,(async()=>{
       const buf=await (await get(ref.url)).arrayBuffer()
       const texture=buildTexture(buf,{srgb})
+      if(texture.isCubeTexture)return texture
       texture.wrapS=texture.wrapT=T.RepeatWrapping
       if(ref.scale)texture.repeat.fromArray(ref.scale)
       if(ref.offset)texture.offset.fromArray(ref.offset)
@@ -220,8 +328,24 @@ export function createSrdSceneLoader(config,warn,scene){
     if(!matCache.has(id))matCache.set(id,Promise.resolve().then(create))
     return matCache.get(id)
   }
-  async function materialFor(name){
-    return unique(name,async()=>{
+  async function terrainLayer(def,paint){
+    const {floats:fl,colors:co}=def
+    if(!fl?._UseTerrain||!fl._TerrainBlend||!/_Grd_Snow_/i.test(def.terrainMap?.name)||!def.terrainNormal)return
+    const ref=paint||(fl._SnowCoverage>0&&fl._SnowCoverage1>0&&def.snownoise)
+    if(!ref)return
+    const [mask,albedo,normal]=await Promise.all([tex(ref,false),tex(def.terrainMap,true),tex(def.terrainNormal,false)])
+    if(!mask||!albedo||!normal)return
+    const st=new T.Vector4(1,1,0,0)
+    if(paint&&co?._SnowCover_ST)st.fromArray(co._SnowCover_ST)
+    else if(ref.scale)st.set(...ref.scale,...ref.offset)
+    return {mask,albedo,normal,st,painted:!!paint,
+      tiling:new T.Vector4().fromArray(co?._TillingOffset||[1,1,0,0]),
+      bias:fl._ParallaxOcclusionTerrainHeightBias??0,
+      coverage:new T.Vector2(fl._SnowCoverage,fl._SnowCoverage1)}
+  }
+  async function materialFor(name,atlas){
+    const paint=atlas&&config.materials?.[name]?.floats?._UseTerrain===1?atlas:null
+    return unique(paint?name+'@'+paint.url:name,async()=>{
       const def=config.materials?.[name]
       // Some weathered props specify only a terrain overlay. Keep the
       // renderer identity and record any borrowed base atlas explicitly.
@@ -266,15 +390,28 @@ export function createSrdSceneLoader(config,warn,scene){
             }
           }
         }
+      }else if(map&&def.map.property==='_MainTex'&&fl._AlphaClip>0){
+        // Cutout panoramas store opacity in the primary texture.
+        m=new T.MeshBasicMaterial({map,alphaTest:fl._AlphaClip,side:T.DoubleSide})
+        m.onBeforeCompile=shader=>{
+          shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',
+            'outgoingLight=upperMist*(.4+.5*outgoingLight.r);\n#include <opaque_fragment>')
+        }
       }else if(map&&/fakeskybox/i.test(name)){
         m=new T.MeshBasicMaterial({map,side:T.DoubleSide,depthWrite:false})
       }else if(map){
-        const special=await tex(def.specialmap||def.emissionmask,false)
+        const [special,snow,cube]=await Promise.all([tex(def.specialmap||def.emissionmask,false),
+          terrainLayer(def,paint),fl._RefractionMode&&config.lighting?.profiles?.some(isOutdoor)
+            ?tex(def.reflectioncube,false):null])
+        data.snow=snow
+        data.cube=cube?.isCubeTexture?cube:null
+        if(snow?.painted)for(const t of [map,special,normal])if(t)t.anisotropy=4
         m=sceneMaterial(name,data,def,map,normal,special,uniforms)
-        if(/window|glass/i.test(name)&&fl._RefractionMode){
+        if(data.cube)m.userData.reflectionProbe=def.reflectioncube.name
+        if(fl._RefractionMode&&fl._RenderingMode===2){
           m.transparent=true
-          m.opacity=fl._AlphaScale??.43
-          m.depthWrite=false
+          m.opacity=T.MathUtils.clamp(fl._AlphaScale??.43,0,1)
+          m.depthWrite=fl._ZWrite===1
         }
       }else{
         const rough={stone:.36,cool:.85,warm:.86,wood:.55,ceiling:.63,panels:.48,trim:.31,roof:.52,sign:.54,glass:.1}
@@ -307,7 +444,7 @@ export function createSrdSceneLoader(config,warn,scene){
 
   // The first TriVision texture is the powered-off panel. The other two
   // are authored artwork. Approximate a slatted changeover between them.
-  function arenaScreen(name,def){
+  function triVisionScreen(name,def){
     return unique('@trivision:'+name,async()=>{
       const [map,next]=await Promise.all([tex(def.secondtex,true),tex(def.thirdtex,true)])
       if(!map)return materialFor(name)
@@ -318,7 +455,7 @@ export function createSrdSceneLoader(config,warn,scene){
       if(!next||f._UseThirdTex===0)return m
       const phase={value:0}
       m.onBeforeRender=()=>{phase.value=(scene.userData.stageSeconds??0)/6+(f._Progress??0)}
-      m.customProgramCacheKey=()=>'arena-trivision'
+      m.customProgramCacheKey=()=>'stage-trivision'
       m.onBeforeCompile=shader=>{
         Object.assign(shader.uniforms,{
           nextPanel:{value:next},panelTime:phase,panelCount:{value:f._Num??20},
@@ -361,74 +498,20 @@ export function createSrdSceneLoader(config,warn,scene){
       const stemKey=keys.find(k=>k.toLowerCase()==='m_'+base)||
         keys.find(k=>k.toLowerCase().includes(base.replace(/^chap01_/,'')))
       const mats=await Promise.all([mesh.material].flat().map(async (fallback,i)=>{
-        const bound=part.mats?.[i]||mesh.userData.materialNames[i]
+        const bound=part.childSlots?.[mesh.name]?.[i]||part.mats?.[i]||mesh.userData.materialNames[i]
+        const fx=config.materials?.[bound]
+        if(fx?.colors?._MainSpeed&&fx.colors._MaskSpeed&&fx.colors._MainColor&&fx.noisetex){
+          mesh.castShadow=mesh.receiveShadow=false
+          const colors=!!mesh.geometry.attributes.color
+          return unique('flow/'+bound+'/'+colors,()=>flowMaterial(scene,bound,fx,tex,colors))
+        }
         const track=config.layout?.projections?.[part.name]?.[mesh.userData.path]
         if(track&&i===0&&config.materials[bound]?.map){
           const surface=await projectionMaterial(scene,track,bound,config.materials[bound],tex,warn)
           if(surface)return finish(surface)
         }
-        if(arena){
-          const monitor=base.endsWith('trivisionbillboard')
-          const embedded=part.source&&mesh.userData.materialNames[i]
-          const panel=part.childSlots?.[mesh.name]?.[i]||embedded
-          const def=config.materials[panel]
-          if(def?.secondtex&&/TrivisionBillboard/i.test(panel))return arenaScreen(panel,def)
-          if(def)return materialFor(panel)
-          if(monitor||(base.endsWith('billboard_01b')&&i===1)){
-            // SRD includes the static screen-off texture, but no video feed.
-            // Use both halves of the arena's actual red/blue fight poster atlas.
-            const poster=config.materials.M_Chap01_MiniProp_Poster_01a?.map
-            if(poster)return unique('@arena:poster:'+monitor,async()=>{
-              const map=await tex(poster,true)
-              const screen=new T.MeshBasicMaterial({map,side:T.DoubleSide,toneMapped:false})
-              screen.name=monitor?'ArenaDisplay':'ArenaPoster'
-              screen.userData.arenaFallback=true
-              screen.customProgramCacheKey=()=>screen.name
-              if(monitor)screen.defines={WIDE_PANEL:1}
-              screen.onBeforeCompile=shader=>{
-                shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`
-                  #ifdef WIDE_PANEL
-                    vec2 panel=vMapUv;
-                    float side=step(.5,panel.x);
-                    vec2 posterUV=vec2(fract(panel.x*2.),panel.y);
-                    posterUV.x=(posterUV.x-.5)*1.38+.5;
-                  #else
-                    vec2 panel=(vMapUv-vec2(.53,.03))/vec2(.44,.94);
-                    float side=0.;
-                    vec2 posterUV=panel;
-                  #endif
-                  vec3 team=mix(vec3(.69,.059,.02),vec3(.025,.26,.74),side);
-                  vec2 edge=abs(posterUV-.5);
-                  vec2 uv=vec2(.5*(clamp(posterUV.x,.035,.965)+side),.285+.68*panel.y);
-                  vec3 printColor=texture2D(map,uv).rgb;
-                  vec3 leds=mix(printColor*1.58+team*.13,team*.43,smoothstep(.45,.51,edge.x));
-                  leds+=team*1.8*smoothstep(.473,.48,edge.y);
-                  diffuseColor.rgb=leds*(.96+.04*cos(480.*panel.y));
-                `)
-              }
-              return screen
-            })
-          }
-          // Long rail strips tile outside the equipment atlas on the second slot.
-          const rail=base.endsWith('bds_wirerack_11')&&i===1&&!part.mats?.[i]
-          const chosen=!rail&&arenaBinding(base,part,i,config.materials)
-          if(chosen)return materialFor(chosen)
-          if(config.materials?.[bound]?.map&&!/snow|pattem/i.test(bound))return materialFor(bound)
-          // Reuse the stand atlas for identical wall UV ranges. For missing
-          // base materials prefer neutral finishes over unrelated colour atlases.
-          const stand='M_Chap01_BD_M305_bleachers_01_Lod'
-          if(base.endsWith('arch_m305_wall_01')&&i!==1&&config.materials[stand]?.map)return materialFor(stand)
-          const id=/coin/.test(base)?'brass':/minebox/.test(base)&&i===0?'wood':
-            /bd_under_1/.test(base)?'facade':/lamp/.test(base)?'lamp':'steel'
-          return unique('@arena:'+id,()=>{
-            const m=mat(({brass:0xba8539,wood:0x815742,steel:0x575669,facade:0x846868,lamp:0x816d60})[id],
-              id==='facade'||id==='wood' ? .05 : .42,.56)
-            m.name='arena-'+id
-            m.userData.arenaFallback=true
-            return finish(m)
-          })
-        }
-        if(bound&&config.materials?.[bound])return materialFor(bound)
+        if(fx?.secondtex&&/TrivisionBillboard/i.test(bound))return triVisionScreen(bound,fx)
+        if(bound&&config.materials?.[bound])return materialFor(bound,mesh.geometry.attributes.uv1&&part.terrainMask)
         // Only prefix-enumerated FBX files lack the prefab's renderer slots.
         const atlas=slots?.[i]&&materialKeyFor(slots[i])
         if(atlas)return materialFor(atlas)
@@ -439,11 +522,12 @@ export function createSrdSceneLoader(config,warn,scene){
         return fallback
       }))
       mesh.material=mats.length>1?mats:mats[0]
+      if(mats.every(m=>m.transparent))mesh.castShadow=false
     }
     return {root,meshes}
   }
 
-  return {loadPart,materialFor,slotOf}
+  return {loadPart,materialFor,slotOf,tex}
 }
 
 // room layout carried over from museum.mjs (design data, may move server-side later)
@@ -545,7 +629,9 @@ export function batchScenery(scene,group,templates){
       if(flip)matrix.premultiply(reflection)
       if(!mesh.geometry.boundingBox)mesh.geometry.computeBoundingBox()
       const bounds=mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld)
-      bucket.items.push({sphere,bounds,matrix,distant:false,origin:prop.matrixWorld})
+      const backdrop=[mesh.material].flat().some(m=>m.userData.def?.floats?._ScenesDistanceType===2)
+      const maxDistance=backdrop?Infinity:Math.max(42,Math.min(310,sphere.radius*135),sphere.radius*4)
+      bucket.items.push({sphere,bounds,matrix,maxDistance,distant:false,origin:prop.matrixWorld})
     })
   }
   scene.add(batches)
@@ -596,13 +682,14 @@ export function batchScenery(scene,group,templates){
         const {sphere,bounds}=item
         const distance=bounds.distanceToPoint(camera.position)
         // Leave a margin for nearby off-screen shadow casters.
-        if((distance>18&&(!frustum.intersectsSphere(sphere)||!frustum.intersectsBox(bounds)))||
-          distance>Math.max(42,Math.min(310,sphere.radius*135))){
+        const largeCaster=sphere.radius>4&&distance<scene.userData.shadowRange
+        if((!largeCaster&&distance>18&&(!frustum.intersectsSphere(sphere)||!frustum.intersectsBox(bounds)))||
+          distance>item.maxDistance){
           stats.culled++
           continue
         }
         if(b.far)item.distant=distance>(item.distant?23:28)
-        if(distance<28)casts=true
+        if(distance<28||largeCaster)casts=true
         if(item.distant)b.far.setMatrixAt(far++,item.farMatrix)
         else b.near.setMatrixAt(near++,item.matrix)
       }
@@ -619,7 +706,14 @@ export function batchScenery(scene,group,templates){
 // Each unique asset is converted once (mesh blob -> template), instances clone the
 // template sharing geometry/materials, then apply world transform from the layout.
 export async function loadSrdLayoutInstances(layout,config,scene,warn,collision){
-  const {loadPart}=createSrdSceneLoader(config,warn,scene)
+  const {loadPart,tex}=createSrdSceneLoader(config,warn,scene)
+  for(const profile of config.lighting?.profiles||[]){
+    const url=profile.textures?.WispTex
+    if(isOutdoor(profile)&&profile.g.GradientColor&&url&&profile.f.WispOpacity>0){
+      profile.wisp=await tex({url},false)
+      if(profile.wisp)profile.wisp.wrapT=T.ClampToEdgeWrapping
+    }
+  }
   const museum=museumScene(config)
   const mirrored=layout.mirrored??(museum||layout.scene==='m305')
   const group=new T.Group()
@@ -628,7 +722,7 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
   await Promise.all(Object.entries(layout.assets).map(async([stem,a])=>{
     if(a.sharedCollider)return
     try{
-      const t=await loadPart({...a,name:stem,collider:/collider/i.test(stem)})
+      const t=await loadPart({...a,name:stem,terrainMask:layout.terrainMasks?.[stem],collider:/collider/i.test(stem)})
       // Collider FBXs may carry the same authored rotation as the stage.
       // StageData already supplies the complete root pose for these meshes.
       if(config.requiresLayout&&layout.layoutSource==='blocks'&&/collider/i.test(stem)){
@@ -636,14 +730,6 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
         node.position.setScalar(0)
         node.quaternion.identity()
         node.scale.setScalar(1)
-      }
-      // These prefabs replace the FBX author's root pose with the layout pose.
-      // Applying both offsets displaces Minebox_03 by 8.88 m. Only the root
-      // changes, never mesh-local child transforms or the separate lift.
-      if(!a.source&&layout.scene==='m305'&&/^chap01_(?:prop_(?:minebox_0[13]|carton_01|underironplate_02|under_poster_18|understeelframe_01)|bd_under_furnacedome)_lod0$/.test(stem)){
-        const authored=t.root.children[0]
-        authored.position.setScalar(0)
-        authored.quaternion.identity()
       }
       if(config.large&&a.lod&&t.meshes.length===1){
         // A matched material chain alone is insufficient if pivots differ.
@@ -682,6 +768,14 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
   }
   scene.add(group)
   group.updateMatrixWorld(true)
+  if(config.lighting?.profiles?.some(isOutdoor)){
+    // Include distant layers even when this layout is too small for batching.
+    const bounds=new T.Box3().setFromObject(group)
+    if(!bounds.isEmpty()){
+      const extent=bounds.min.clone().negate().max(bounds.max)
+      scene.userData.landscapeFar=extent.length()
+    }
+  }
   if(collision){
     // authoritative colliders from the layout itself (airwalls/ground concrete)
     for(const clone of colliderClones){
@@ -746,7 +840,7 @@ export async function loadSrdLayoutInstances(layout,config,scene,warn,collision)
     })
   }
   let lift
-  if(layout.scene==='m305'&&layout.lift&&collision){
+  if(layout.lift&&collision){
     const car=await loadPart(layout.lift)
     lift=arenaLift(scene,collision,group,layout.lift.landing,car)
   }
@@ -761,9 +855,25 @@ export async function loadSrdWorld(config,scene,warn,report,collision,renderer){
   // shared atmosphere uniforms + base environment (same as gallery export path)
   scene.userData.roomUniforms={
     nightWeight:{value:1},indoorFill:{value:0},
+    snowTint:{value:new T.Color(0xffffff)},
+    outdoor:{value:0},
+    skyLightDir:{value:new T.Vector3()},
     distanceMist:{value:new T.Vector4(0,1,0,0)},verticalMist:{value:new T.Vector4(0,1,0,0)},
     mistHeight:{value:new T.Vector2(0,1)},surfaceScale:{value:new T.Vector2(1,1)},
     upperMist:{value:new T.Color()},lowerMist:{value:new T.Color()}
+  }
+  if(config.layout?.environmentLights?.length){
+    const grids=new Map()
+    for(const profile of config.lighting?.profiles||[]){
+      if(!isOutdoor(profile))continue
+      const phase=stagePhase(profile)
+      const lights=config.layout.environmentLights.filter(l=>l.phase===phase)
+      if(lights.length)grids.set(phase,lightGrid(lights))
+    }
+    if(grids.size){
+      scene.userData.lightGrids=grids
+      Object.assign(scene.userData.roomUniforms,{lightCells:{value:null},cellBounds:{value:new T.Vector4()},cellSize:{value:1}})
+    }
   }
   if(renderer&&!scene.environment){
     const pmrem=new T.PMREMGenerator(renderer)

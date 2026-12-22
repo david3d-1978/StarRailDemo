@@ -32,7 +32,7 @@ try{
         const body=(await r.text())
           .replace('document.body.append(r.domElement)','window.samples=[];r.info.autoReset=false;document.body.append(r.domElement)')
           .replace('const dt=Math.min(.05','r.info.reset();const begin=performance.now();const dt=Math.min(.05')
-          .replace('else r.render(scene,cam)','else r.render(scene,cam);samples.push([performance.now(),r.info.render.calls,r.info.render.triangles,performance.now()-begin])')
+          .replaceAll('else r.render(scene,cam)','else r.render(scene,cam);samples.push([performance.now(),r.info.render.calls,r.info.render.triangles,performance.now()-begin])')
         await route.fulfill({response:r,body})
       })
       if(!optimized)await page.route('**/srd-scene.js',async route=>{
@@ -48,6 +48,19 @@ try{
       const ready=await page.evaluate(()=>Math.round(performance.now()))
       assert.equal(await page.innerText('#warning'),'')
       assert.equal(await page.inputValue('#timeOfDay'),'day')
+      const checkOutdoor=async phase=>{
+        const expected=layout.environmentLights.filter(l=>l.phase===phase)
+        assert(expected.length>0)
+        const actual=await page.evaluate(phase=>{
+          const u=__scene.userData.roomUniforms
+          return {outdoor:u.outdoor.value,weight:u.nightWeight.value,
+            bound:u.lightCells?.value===__scene.userData.lightGrids?.get(phase)?.texture&&u.cellBounds.value.z>0,
+            proxies:__scene.children.filter(o=>o.isPointLight&&o.visible).length}
+        },phase)
+        assert.deepEqual(actual,{outdoor:1,weight:lighting.profiles.find(p=>p.id===phase).f.EmissionWeight,
+          bound:true,proxies:0})
+      }
+      await checkOutdoor('day')
       const state=await page.evaluate(()=>{
         const root=window.__scene.getObjectByName('srd_layout')
         const batches=window.__scene.getObjectByName('srd_batches')
@@ -81,7 +94,11 @@ try{
       await page.waitForTimeout(800)
       const metrics=await page.evaluate(async()=>{
         samples.length=0
-        while(samples.length<85)await new Promise(requestAnimationFrame)
+        const start=performance.now()
+        while(samples.length<85){
+          if(performance.now()-start>30000)throw Error('Frame timing samples unavailable')
+          await new Promise(requestAnimationFrame)
+        }
         const frames=samples.slice(5)
         const latency=frames.slice(1).map((f,i)=>f[0]-frames[i][0]).sort((a,b)=>a-b)
         const mean=a=>a.reduce((s,v)=>s+v,0)/a.length
@@ -102,6 +119,7 @@ try{
         await page.selectOption('#timeOfDay','night')
         await page.keyboard.press('h')
         await page.waitForTimeout(550)
+        await checkOutdoor('night')
         await shot('night')
         const move=async(key,from,metres)=>{
           await page.keyboard.down(key)

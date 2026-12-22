@@ -68,7 +68,7 @@ public sealed class LayoutPipeline(SrdIndex index, BundleLoader loader, LayoutAs
                 foreach (var pair in loader.FindPrefabs(index,dir.Key,dir)) extras.TryAdd(pair.Key,pair.Value);
         }
 
-        var resolver = new PrefabResolver(index,loader,lookup,fullMap,extras);
+        var resolver = new PrefabResolver(index,loader,lookup,fullMap,extras,ensureMap);
         foreach (var (key, group) in groups)
         {
             var first = group[0];

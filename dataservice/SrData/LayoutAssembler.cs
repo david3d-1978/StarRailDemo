@@ -21,6 +21,7 @@ public sealed class LayoutAssembler
     public sealed class Placement
     {
         public string assetPath = "";
+        public string terrainTexPath;
         public string stem = "";
         public float px, py, pz, rotX, rotY, rotZ, sx = 1, sy = 1, sz = 1;
         public string layer = "";
@@ -28,9 +29,9 @@ public sealed class LayoutAssembler
         public float[] bounds;
     }
 
-    public static List<Placement> ParseStage(string[] blocks, string stageFile)
+    public static List<Placement> ParseStage(string[] blocks, string stageFile, string list = "StagePrefabInfoList")
     {
-        var items = blocks.SelectMany(ParseBlock).ToList();
+        var items = blocks.SelectMany(path => ParseBlock(path,list)).ToList();
         if (stageFile == null) return items;
         using var stage = JsonDocument.Parse(File.ReadAllText(stageFile));
         if (!stage.RootElement.TryGetProperty("BlockNodeConfigList",out var nodes)) return items;
@@ -55,12 +56,13 @@ public sealed class LayoutAssembler
     }
 
     // Parse one block json file into placements (missing numeric fields default to identity).
-    public static List<Placement> ParseBlock(string path)
+    public static List<Placement> ParseBlock(string path, string list = "StagePrefabInfoList")
     {
         using var doc = JsonDocument.Parse(File.ReadAllText(path));
         var result = new List<Placement>();
         var blockName = Path.GetFileNameWithoutExtension(path);
-        foreach (var item in doc.RootElement.GetProperty("StagePrefabInfoList").EnumerateArray())
+        if (!doc.RootElement.TryGetProperty(list,out var entries)) return result;
+        foreach (var item in entries.EnumerateArray())
         {
             if (!item.TryGetProperty("AssetPath", out var ap)) continue;
             if (item.TryGetProperty("Active", out var act) && act.GetInt32() == 0) continue;
@@ -79,6 +81,7 @@ public sealed class LayoutAssembler
             result.Add(new Placement
             {
                 assetPath = assetPath, bounds = bounds,
+                terrainTexPath = item.TryGetProperty("TerrainTexPath",out var terrain) ? terrain.GetString() : null,
                 stem = Path.GetFileNameWithoutExtension(assetPath).ToLowerInvariant(),
                 px = F("PosX"), py = F("PosY"), pz = F("PosZ"),
                 rotX = F("RotX"), rotY = F("RotY"), rotZ = F("RotZ"),

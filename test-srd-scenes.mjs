@@ -267,6 +267,9 @@ try{
       assert.equal(info.fallbacks.length,0)
       assert.deepEqual(info.invisible,[])
       assert.equal(manifest.lighting.profiles[0].id,'m305')
+      // The smaller, night-only stage uses the same lighting as batched layouts.
+      assert(await page.evaluate(()=>__scene.userData.roomUniforms.outdoor.value===1&&
+        __scene.userData.roomUniforms.lightCells.value===__scene.userData.lightGrids.get('night').texture))
       assert(await page.isChecked('#arenaNight'))
       for(const [name,d] of Object.entries(manifest.materials)){
         if(d.map?.name)assert(!/grd_snow|pattem/i.test(d.map.name),name)

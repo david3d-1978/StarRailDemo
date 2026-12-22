@@ -6,7 +6,7 @@ import {loadCharacter} from './loader.js'
 import {characterShader} from './toon.js'
 import {loadWorld} from './world.js'
 import {createMinimap} from './minimap.js'
-import {museumLighting,arenaLighting,stageLighting} from './atmosphere.js'
+import {museumLighting,stageLighting} from './atmosphere.js'
 // Cover the HUD as well as the canvas, including while the scene is loading.
 document.addEventListener('contextmenu',e=>e.preventDefault())
 document.addEventListener('keydown',e=>{
@@ -70,11 +70,12 @@ async function init(){
    if(scene.fog?.density===.032)scene.fog=null
    scene.add(sun.target)
  }
- // From the upper landing the far side of the arena is over 160 m away.
- if(world?.arena||world?.large){cam.far=world.large?480:320;cam.updateProjectionMatrix()}
+ if(world?.outdoor||world?.large){
+   cam.far=480+(scene.userData.landscapeFar||0)
+   cam.updateProjectionMatrix()
+ }
  const atmosphere=world?.museum?museumLighting(r,scene,sun,world.icon,world.profiles):
-   world?.arena?arenaLighting(r,scene,sun,world.profiles?.find(p=>p.id==='m305')):
-   world?.stage?stageLighting(r,scene,sun,world.profiles,world.large):null
+   world?.stage?stageLighting(r,scene,sun,world.profiles):null
  // ---- character state (hot-swappable: swapping never reloads the scene) ----
 const CHARACTERS=[['mar_7th_00','三月七'],['pearl_00','真珠'],['gepard_00','杰帕德'],['danheng_00','丹恒'],['bronya_00','布洛妮娅'],['seele_00','希儿'],['klara_00','克拉拉']]
 const charSel=document.createElement('select')

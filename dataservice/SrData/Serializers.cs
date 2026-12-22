@@ -5,7 +5,8 @@ namespace SrData;
 public static class Serializers
 {
     // ---- model: frame tree + meshes + skinning ----
-    public static byte[] SerializeModel(ModelConverter model)
+    public static byte[] SerializeModel(ModelConverter model, bool includeMaskUV = false,
+        IReadOnlyDictionary<string,string[]> rendererSlots = null)
     {
         var w = new SrdWriter("mesh");
 
@@ -37,8 +38,11 @@ public static class Serializers
             int vcount = im.VertexList.Count;
             bool skinned = im.BoneList is { Count: > 0 };
             bool tan = im.hasTangent;
+            bool maskUV = includeMaskUV && im.hasUV[1];
+            var slots = rendererSlots?.GetValueOrDefault(im.Path);
+            bool color = im.hasColor && slots != null;
 
-            int stride = 3 * 4 + 3 * 4 + 2 * 4 + (tan ? 16 : 0) + (skinned ? 4 + 16 : 0);
+            int stride = 32 + (maskUV ? 8 : 0) + (tan ? 16 : 0) + (skinned ? 20 : 0) + (color ? 4 : 0);
             var vb = new byte[vcount * stride];
             var attrs = new Dictionary<string, object>
             {
@@ -47,12 +51,18 @@ public static class Serializers
                 ["uv0"] = new Dictionary<string, object> { ["off"] = 24, ["format"] = "f32x2" },
             };
             int cursor = 32;
+            if (maskUV)
+            {
+                attrs["uv1"] = new Dictionary<string, object> { ["off"] = cursor, ["format"] = "f32x2" };
+                cursor += 8;
+            }
             if (tan) { attrs["tangent"] = new Dictionary<string, object> { ["off"] = cursor, ["format"] = "f32x4" }; cursor += 16; }
             if (skinned)
             {
                 attrs["skinIndex"] = new Dictionary<string, object> { ["off"] = cursor, ["format"] = "u8x4" }; cursor += 4;
                 attrs["skinWeight"] = new Dictionary<string, object> { ["off"] = cursor, ["format"] = "f32x4" }; cursor += 16;
             }
+            if (color) attrs["color"] = new { off = cursor, format = "unorm8x4" };
             for (int i = 0; i < vcount; i++)
             {
                 var v = im.VertexList[i];
@@ -64,12 +74,27 @@ public static class Serializers
                     BitConverter.GetBytes(z).CopyTo(vb, b + o + 8);
                 }
                 F3(v.Vertex.X, v.Vertex.Y, v.Vertex.Z, 0);
+                if (color)
+                {
+                    static byte Pack(float f) => (byte)Math.Clamp(MathF.Round(f*255),0,255);
+                    vb[b+cursor] = Pack(v.Color.R);
+                    vb[b+cursor+1] = Pack(v.Color.G);
+                    vb[b+cursor+2] = Pack(v.Color.B);
+                    vb[b+cursor+3] = Pack(v.Color.A);
+                }
                 var nrm = im.hasNormal ? v.Normal : new Vector3(0, 1, 0);
                 F3(nrm.X, nrm.Y, nrm.Z, 12);
                 var uv = v.UV[0] ?? new float[2];
                 BitConverter.GetBytes(uv[0]).CopyTo(vb, b + 24);
                 BitConverter.GetBytes(uv.Length > 1 ? uv[1] : 0f).CopyTo(vb, b + 28);
                 int c = 32;
+                if (maskUV)
+                {
+                    var uv1 = v.UV[1];
+                    BitConverter.GetBytes(uv1[0]).CopyTo(vb, b + c);
+                    BitConverter.GetBytes(uv1[1]).CopyTo(vb, b + c + 4);
+                    c += 8;
+                }
                 if (tan)
                 {
                     var tg = tan ? v.Tangent : new Vector4(1, 0, 0, 1);
@@ -106,6 +131,11 @@ public static class Serializers
                     ["baseVertex"] = 0,
                 });
             }
+            // Unity replays the last submesh for excess material passes.
+            // Share its index range and keep the renderer's material order.
+            if (slots != null)
+                for (int i = subs.Count; i < slots.Length; i++)
+                    subs.Add(new Dictionary<string,object>(subs[^1]) { ["material"] = slots[i] });
             var ib = new byte[indices.Count * 4];
             for (int i = 0; i < indices.Count; i++) BitConverter.GetBytes(indices[i]).CopyTo(ib, i * 4);
 
@@ -147,7 +177,7 @@ public static class Serializers
     }
 
     // ---- texture: raw compressed block passthrough ----
-    public static byte[] SerializeTexture(Texture2D tex)
+    public static byte[] SerializeTexture(Texture2D tex, int faces = 1)
     {
         var w = new SrdWriter("texture");
         var raw = tex.image_data.GetData();
@@ -157,6 +187,7 @@ public static class Serializers
             TextureFormat.BC6H => "bc6h",
             TextureFormat.BC5 => "bc5",
             TextureFormat.BC4 => "bc4",
+            TextureFormat.Alpha8 => "alpha8",
             TextureFormat.DXT1 => "bc1",
             TextureFormat.DXT5 => "bc3",
             TextureFormat.RGB24 => "rgb24",
@@ -170,11 +201,12 @@ public static class Serializers
         w.Header["width"] = tex.m_Width;
         w.Header["height"] = tex.m_Height;
         w.Header["format"] = fmt;
-        // Unity stores the full mip chain contiguously (mip 0 first); clients expect mip 0 only.
+        // Unity stores a contiguous mip chain per face, mip 0 first.
         long bpp = tex.m_TextureFormat switch
         {
             TextureFormat.BC7 or TextureFormat.BC6H or TextureFormat.BC5 or TextureFormat.DXT5 => -16, // 16 bytes per 4x4 block
             TextureFormat.DXT1 or TextureFormat.BC4 => -8,
+            TextureFormat.Alpha8 => 1,
             TextureFormat.RGB24 => 3,
             TextureFormat.RGBA32 or TextureFormat.ARGB32 => 4,
             TextureFormat.RGBAHalf => 8,
@@ -201,9 +233,15 @@ public static class Serializers
                 mipCount++;
             }
             mipCount--;
-            if (raw.Length >= total) raw = raw[..(int)total];
+            if (faces == 6)
+            {
+                if (raw.Length == mip0*faces) mipCount = 1;
+                else if (raw.Length != total*faces) throw new InvalidDataException("Incomplete cubemap mip chain");
+                w.Header["faces"] = faces;
+            }
+            else if (raw.Length >= total) raw = raw[..(int)total];
             else mipCount = 1;
-            if (mipCount == 1 && raw.Length > mip0) raw = raw[..(int)mip0];
+            if (faces == 1 && mipCount == 1 && raw.Length > mip0) raw = raw[..(int)mip0];
         }
         w.Header["mipmaps"] = mipCount;
         w.Header["data"] = w.AddBuffer(raw);

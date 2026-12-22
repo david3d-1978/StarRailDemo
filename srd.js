@@ -41,14 +41,22 @@ export function buildModel(buf){
     const vc=m.vertexCount
     const pos=new Float32Array(vc*3),nor=new Float32Array(vc*3),uv=new Float32Array(vc*2)
     const hasT=!!m.attrs.tangent,tan=hasT?new Float32Array(vc*4):null
+    const uv1=m.attrs.uv1?new Float32Array(vc*2):null
+    const color=m.attrs.color?new Uint8Array(vc*4):null
     const si=m.skinned?new Uint16Array(vc*4):null,sw=m.skinned?new Float32Array(vc*4):null
     const src=new DataView(vb)
     for(let i=0;i<vc;i++){
       const b=i*stride
+      if(color)for(let k=0;k<4;k++)color[i*4+k]=src.getUint8(b+m.attrs.color.off+k)
       pos[i*3]=src.getFloat32(b,true);pos[i*3+1]=src.getFloat32(b+4,true);pos[i*3+2]=src.getFloat32(b+8,true)
       nor[i*3]=src.getFloat32(b+12,true);nor[i*3+1]=src.getFloat32(b+16,true);nor[i*3+2]=src.getFloat32(b+20,true)
       uv[i*2]=src.getFloat32(b+24,true);uv[i*2+1]=src.getFloat32(b+28,true)
       let c=32
+      if(uv1){
+        uv1[i*2]=src.getFloat32(b+c,true)
+        uv1[i*2+1]=src.getFloat32(b+c+4,true)
+        c+=8
+      }
       if(hasT){for(let k=0;k<4;k++)tan[i*4+k]=src.getFloat32(b+c+k*4,true);c+=16}
       if(m.skinned){
         for(let k=0;k<4;k++)si[i*4+k]=src.getUint8(b+c+k)
@@ -59,6 +67,8 @@ export function buildModel(buf){
     geo.setAttribute('position',new T.BufferAttribute(pos,3))
     geo.setAttribute('normal',new T.BufferAttribute(nor,3))
     geo.setAttribute('uv',new T.BufferAttribute(uv,2))
+    if(uv1)geo.setAttribute('uv1',new T.BufferAttribute(uv1,2))
+    if(color)geo.setAttribute('color',new T.BufferAttribute(color,4,true))
     if(tan)geo.setAttribute('tangent',new T.BufferAttribute(tan,4))
     if(m.skinned){
       geo.setAttribute('skinIndex',new T.BufferAttribute(si,4))
@@ -104,17 +114,31 @@ export function buildTexture(buf,{srgb=false}={}){
   const f=header.format==='raw:26'?'bc4':header.format
   // slice the mip chain (level 0 first) into per-level views so the GPU can
   // trilinear-filter: without mips the ground's dense tiling shimmers on motion
-  const mipLevels=(blockBytes)=>{
+  const mipLevels=(blockBytes,start=0,end=data.length)=>{
     const levels=[]
-    let off=0,mw=header.width,mh=header.height
+    let off=start,mw=header.width,mh=header.height
     const total=header.mipmaps||1
     for(let i=0;i<total;i++){
       const sz=Math.max(1,Math.ceil(mw/4))*Math.max(1,Math.ceil(mh/4))*blockBytes
-      if(off+sz>data.length)break
+      if(off+sz>end)break
       levels.push({data:data.subarray(off,off+sz),width:mw,height:mh})
       off+=sz;mw=Math.max(1,mw>>1);mh=Math.max(1,mh>>1)
     }
     return levels
+  }
+  if(header.faces===6){
+    const {width,height,mipmaps}=header
+    if(f!=='bc6h'||width!==height||data.length%6)throw Error('反射立方图格式错误')
+    const stride=data.length/6
+    const faces=Array.from({length:6},(_,i)=>{
+      const levels=mipLevels(16,i*stride,(i+1)*stride)
+      if(!levels.length||levels.length!==mipmaps)throw Error('反射立方图数据不完整')
+      return {width,height,mipmaps:levels}
+    })
+    const cube=new T.CompressedCubeTexture(faces,T.RGB_BPTC_UNSIGNED_Format)
+    cube.minFilter=mipmaps>1?T.LinearMipmapLinearFilter:T.LinearFilter
+    cube.needsUpdate=true
+    return cube
   }
   if(f==='bc4'||f==='bc6h'||f==='raw:24'){
     const blockBytes=f==='bc4'?8:16
@@ -138,6 +162,14 @@ export function buildTexture(buf,{srgb=false}={}){
     tex.magFilter=T.LinearFilter
     tex.colorSpace=srgb?T.SRGBColorSpace:T.NoColorSpace
     tex.wrapS=tex.wrapT=T.RepeatWrapping
+    tex.needsUpdate=true
+    return tex
+  }
+  if(f==='alpha8'||f==='raw:1'){
+    const {width,height}=header
+    if(data.length<width*height)throw Error('Alpha8 贴图数据不完整')
+    const tex=new T.DataTexture(data.subarray(0,width*height),width,height,T.RedFormat)
+    tex.magFilter=tex.minFilter=T.LinearFilter
     tex.needsUpdate=true
     return tex
   }

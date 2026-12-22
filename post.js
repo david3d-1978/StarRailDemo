@@ -118,6 +118,12 @@ uniform float ev,cool,grade,strength,reflection,bias,sat,contrast,warm;
 uniform sampler2D surfaceDepth;
 uniform mat4 projection;
 uniform float occlusion;
+uniform bool gradientSky;
+uniform float scattering;
+uniform mat4 skyWorld;
+uniform vec3 skySun,zenith,horizon;
+uniform sampler2D wisp;
+uniform vec2 wispParams;
 vec3 viewPosition(vec2 uv){
   float z=projection[3][2]/(texture2D(surfaceDepth,uv).x*2.-1.+projection[2][2]);
   return z*vec3((2.*uv-1.)/vec2(projection[0][0],projection[1][1]),-1.);
@@ -163,6 +169,7 @@ vec3 scatter(Beam b,vec3 surface){
 float contact(){
   vec3 p=viewPosition(coord);
   vec3 n=cross(dFdx(p),dFdy(p));
+  if(-p.z>100.)return 1.;
   n/=max(1e-7,length(n));
   float r=min(.054,.16*projection[1][1]/max(.1,-p.z));
   float shade=0.;
@@ -231,6 +238,18 @@ void main(){
   c=max(vec3(0.),mix(c,l,grade));
   vec3 shoulder=max(c-.73,0.);
   c=min(c,vec3(.73))+.27*(1.-exp(-shoulder/.27));
+  if(gradientSky&&texture2D(surfaceDepth,coord).x==1.){
+    vec3 ray=mat3(skyWorld)*normalize(viewPosition(coord));
+    float elevation=smoothstep(.08,.68,ray.y);
+    float glow=pow(max(0.,dot(ray,skySun)),3.)*scattering;
+    c=mix(horizon,zenith,elevation)+vec3(.43,.35,.26)*glow;
+    if(wispParams.y>0.){
+      vec2 uv=vec2(atan(ray.z,ray.x)/6.2831853+.5,asin(clamp(ray.y,0.,1.))/1.5707963);
+      float density=texture2D(wisp,uv).r;
+      float opacity=smoothstep(wispParams.x,1.,density)*wispParams.y;
+      c=mix(c,horizon+vec3(.28,.22,.15),opacity);
+    }
+  }
   gl_FragColor=vec4(c,1.);
   #include <colorspace_fragment>
 }`
@@ -251,6 +270,8 @@ export function museumPost(renderer,reflector){
     source:source.texture,depths:source.depthTexture,mirror:reflector?reflector.getRenderTarget().texture:null})
   const down=material(reduce,{inputMap:null,stepUV:new T.Vector2(),extract:false,ev:1})
   const finish=material(composite,{pixel,surfaceDepth:source.depthTexture,projection:null,occlusion:0,source:source.texture,reflections:reflection.texture,
+    gradientSky:false,scattering:0,skyWorld:new T.Matrix4(),skySun:new T.Vector3(),zenith:new T.Color(),horizon:new T.Color(),
+    wisp:null,wispParams:new T.Vector2(),
     ...Object.fromEntries(pyramid.map((rt,i)=>['bloom'+i,rt.texture])),
     levels:new T.Vector3(),shadowTint:new T.Vector3(),highTint:new T.Vector3(),
     ev:1,cool:0,grade:1,strength:0,reflection:0,bias:0,sat:1,contrast:1,warm:0})
@@ -323,6 +344,16 @@ export function museumPost(renderer,reflector){
     }
     const u=finish.uniforms,enabled=b.LEVEL_ADJUST_ON
     u.projection.value=view.projectionMatrix
+    u.gradientSky.value=!!preset.skyRamp
+    if(preset.skyRamp){
+      u.scattering.value=preset.skyRamp.scattering
+      u.skyWorld.value=view.matrixWorld
+      u.skySun.value.copy(preset.skyRamp.sun)
+      u.wisp.value=profile.wisp||null
+      u.wispParams.value.set(f.WispCoverage??0,profile.wisp?f.WispOpacity:0)
+      u.zenith.value.copy(preset.skyRamp.zenith)
+      u.horizon.value.copy(preset.skyRamp.horizon)
+    }
     u.occlusion.value=preset.occlusion??0
     u.levels.value.set(enabled?f.LevelShadow??0:0,enabled?f.LevelMid??.5:.5,enabled?f.LevelHighLight??1:1)
     u.shadowTint.value.fromArray(enabled&&v.LevelShadowColor||[1,1,1])
