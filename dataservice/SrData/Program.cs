@@ -603,7 +603,7 @@ app.MapGet("/srd/character/{id}", (string id) =>
     catch (Exception ex)
     {
         Bump("character.errors");
-        return Results.Json(new { error = ex.Message, type = ex.GetType().Name }, statusCode: 500);
+        return Results.Json(new { error = ex.Message, type = ex.GetType().Name, trace = ex.ToString() }, statusCode: 500);
     }
 });
 
